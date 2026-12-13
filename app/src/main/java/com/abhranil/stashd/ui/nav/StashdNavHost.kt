@@ -20,6 +20,7 @@ import kotlinx.serialization.Serializable
 @Serializable data class BrowserRoute(val folderId: String, val resourceKey: String? = null, val name: String = "Drive folder")
 @Serializable data class DownloadsRoute(val batchId: Long? = null)
 @Serializable object NotificationPreviewRoute
+@Serializable object HelpRoute
 @Serializable object HistoryRoute
 
 /**
@@ -30,18 +31,23 @@ fun StashdNavHost(requestedDownload: Long? = null, onDownloadRequestHandled: () 
     val nav = rememberNavController()
     LaunchedEffect(requestedDownload) {
         if (requestedDownload != null) {
-            nav.navigate(DownloadsRoute(requestedDownload.takeIf { it > 0 })) { launchSingleTop = true }
-            if (requestedDownload == 0L) onDownloadRequestHandled()
+            nav.navigate(DownloadsRoute(requestedDownload.takeIf { it != 0L }?.let { kotlin.math.abs(it) })) { launchSingleTop = true }
+            if (requestedDownload <= 0L) onDownloadRequestHandled()
         }
     }
-    NavHost(navController = nav, startDestination = WelcomeRoute()) {
+    NavHost(navController = nav, startDestination = WelcomeRoute(),
+        enterTransition = { androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)) + androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(220)) { it / 12 } },
+        exitTransition = { androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160)) },
+        popEnterTransition = { androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)) },
+        popExitTransition = { androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160)) }) {
         composable<WelcomeRoute> {
-            WelcomeScreen(onSignedIn = { nav.navigate(HomeRoute) { popUpTo<WelcomeRoute> { inclusive = true } } })
+            WelcomeScreen(onHelp = { nav.navigate(HelpRoute) }, onSignedIn = { nav.navigate(HomeRoute) { popUpTo<WelcomeRoute> { inclusive = true } } })
         }
         composable<HomeRoute> {
             HomeScreen(
                 onOpenFolder = { id, key, name -> nav.navigate(BrowserRoute(id, key, name)) },
                 onHistory = { nav.navigate(HistoryRoute) },
+                onHelp = { nav.navigate(HelpRoute) },
                 onDownloads = { nav.navigate(DownloadsRoute()) },
                 onSignedOut = { switch -> nav.navigate(WelcomeRoute(autoStart = switch)) { popUpTo(nav.graph.id) { inclusive = true } } },
             )
@@ -57,6 +63,7 @@ fun StashdNavHost(requestedDownload: Long? = null, onDownloadRequestHandled: () 
             DownloadsScreen(
                 onBack = { nav.popBackStack() },
                 onNotificationPreview = { nav.navigate(NotificationPreviewRoute) },
+                onHelp = { nav.navigate(HelpRoute) },
                 onHistory = { nav.navigate(HistoryRoute) },
                 onSignIn = { nav.navigate(WelcomeRoute()) },
                 onRestarted = { id -> nav.navigate(DownloadsRoute(id)) { popUpTo<DownloadsRoute> { inclusive = true } } },
@@ -65,6 +72,7 @@ fun StashdNavHost(requestedDownload: Long? = null, onDownloadRequestHandled: () 
             )
         }
         composable<NotificationPreviewRoute> { NotificationPreviewScreen(onBack = { nav.popBackStack() }) }
+        composable<HelpRoute> { com.abhranil.stashd.ui.screens.HelpScreen(onBack = { nav.popBackStack() }) }
         composable<HistoryRoute> { HistoryScreen(onBack = { nav.popBackStack() }, onOpenDownloads = { id -> nav.navigate(DownloadsRoute(id)) }) }
     }
 }

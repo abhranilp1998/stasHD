@@ -2,7 +2,7 @@
 
 Save selected Google Drive files and folders to your Android phone. Folder downloads are expanded recursively, overlapping selections are deduplicated, and partial downloads can resume.
 
-**Current version: 0.3.1-rc.1.** This is a personal sideloaded app. Real Google access uses the owner's OAuth project and its allowed test accounts. Live Google sign-in and acceptance on the owner's physical phone must be completed before treating the candidate as ready for regular use.
+**Candidate source: 0.4.0-rc.1.** Public GitHub distribution is the goal. Public OAuth verification and acceptance on physical phones remain required; the APK and emulator alone do not prove production readiness. See [owner actions and launch gates](docs/PUBLIC-LAUNCH.md).
 
 ## Install
 
@@ -18,7 +18,7 @@ APK releases use a permanent signing certificate. Updates keep the same key and 
 1. Sign in and grant read-only Drive access.
 2. Paste a Drive folder link and select files or folders.
 3. Choose a destination folder on the phone.
-4. Start the download. Pause keeps partial files; Cancel removes unfinished partials and keeps completed files.
+4. Review the permission explanations and exclusions, then start the download. Pause keeps partial files; Cancel removes unfinished partials when storage permits, keeps completed files, and retains any cleanup failures for recovery in Help.
 
 The app supports nested paths, shortcuts, resource-key links, retry/backoff, size/MD5 verification, and History with per-file retry. Android 14+ uses user-initiated data-transfer jobs; older versions use WorkManager. When permission or consent is needed, Downloads provides the recovery action.
 
@@ -26,7 +26,7 @@ One batch and one file run at a time. Google Docs/Sheets/Slides export is not im
 
 ## Verification
 
-- 177 JVM tests passed on Windows; Android lint reported zero issues.
+- The previous 0.3.1 candidate passed 177 JVM tests on Windows; Android lint reported zero issues.
 - The installed Android 13 emulator upgrade from database v4 to v6 kept a paused batch, all 12 tasks, saved picks and 90,112 partial bytes exactly.
 - That upgraded app resumed and completed 12 files (43,800,000 bytes). Independent checks matched every byte to the generated sample and found no remaining partial files.
 - The minified signed demo ran on an API 37 / 16 KB emulator; Android user-stop recovery required explicit Resume.
@@ -36,7 +36,7 @@ These checks do not substitute for live Google authorization or a physical phone
 
 ## Development
 
-Kotlin / Jetpack Compose, Room v6, OkHttp, Hilt and WorkManager. minSdk 26, targetSdk 35, compileSdk 36; JDK 17 and Android SDK are required.
+Kotlin / Jetpack Compose, Room v7, OkHttp, Hilt and WorkManager. minSdk 26, targetSdk 35, compileSdk 36; JDK 17 and Android SDK are required.
 
 ```powershell
 .\gradlew.bat testDebugUnitTest lintDebug assembleDebug
@@ -45,6 +45,8 @@ pwsh -File scripts/Build-Release.ps1 -Demo
 
 Debug builds use sample data unless configured for real Drive. Real releases fail the build when signing or the Web OAuth client ID is missing. Signing keys and passwords stay outside Git and are not sent to GitHub Actions.
 
+- [Public launch and owner actions](docs/PUBLIC-LAUNCH.md)
+- [Privacy policy draft for owner review](docs/PRIVACY-DRAFT.md)
 - [Setup and device checks](SETUP.md)
 - [Build, sign and publish APKs](docs/RELEASING.md)
 - [Architecture](docs/ARCHITECTURE.md)

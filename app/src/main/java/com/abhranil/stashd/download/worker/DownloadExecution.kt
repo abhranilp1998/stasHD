@@ -31,11 +31,11 @@ class DownloadExecution @Inject constructor(
     suspend fun execute(batchId: Long, showForeground: suspend (id: Int, n: Notification) -> Unit): RunResult {
         val batch = dao.batchOnce(batchId) ?: return RunResult.NotRunnable
         val title = batch.rootName
-        notifier.clearResult()
-        showForeground(DownloadNotifier.NOTIFICATION_ID, notifier.progress(ProgressSnapshot(batchId = batchId, expanding = true), title))
-        recovery.recover()
         var lastPost = 0L
         try {
+            notifier.clearResult()
+            showForeground(DownloadNotifier.NOTIFICATION_ID, notifier.progress(ProgressSnapshot(batchId = batchId, expanding = true), title))
+            recovery.recover()
             val result = registry.run(batchId) {
                 runner.run(batchId) { p ->
                     val s = bus.publish(p)
@@ -48,7 +48,7 @@ class DownloadExecution @Inject constructor(
                 is RunResult.Paused -> notifier.paused(batchId, title, result.reason, after?.message)
                 is RunResult.Finished -> {
                     val tasks = dao.tasks(batchId)
-                    notifier.finished(title, result.state, tasks.count { it.state != TaskState.SKIPPED }, tasks.count { it.state == TaskState.FAILED })
+                    notifier.finished(batchId, title, result.state, tasks.count { it.state == TaskState.DONE }, tasks.count { it.state == TaskState.FAILED }, tasks.count { it.state == TaskState.SKIPPED })
                 }
                 else -> Unit
             }
@@ -59,6 +59,12 @@ class DownloadExecution @Inject constructor(
                 if (after?.state == BatchState.PAUSED) notifier.paused(batchId, title, after.pauseReason, after.message)
             }
             throw e
+        } catch (e: Exception) {
+            dao.requeueRunning(batchId)
+            dao.setBatchState(batchId, BatchState.PAUSED, com.abhranil.stashd.data.db.PauseReason.SYSTEM,
+                "Download stopped unexpectedly. Tap Resume to try again; completed files are safe.")
+            notifier.paused(batchId, title, com.abhranil.stashd.data.db.PauseReason.SYSTEM, null)
+            return RunResult.Paused(com.abhranil.stashd.data.db.PauseReason.SYSTEM)
         } finally {
             bus.clear()
         }

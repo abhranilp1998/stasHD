@@ -144,20 +144,24 @@ class BatchRunner(
         val dest = destinations.open(batch.destTreeUri)
         val all = dao.tasks(batch.id)
         val counted = all.filter { it.state != TaskState.SKIPPED }
-        val totalBytes = counted.sumOf { it.size ?: 0L }
+        var totalBytes = counted.sumOf { it.size ?: 0L }
         var doneBytes = counted.filter { it.state == TaskState.DONE }.sumOf { it.size ?: it.bytesDone }
+        var totalFiles = counted.size
         var filesDone = counted.count { it.state == TaskState.DONE }
         var networkStreak = 0
 
         fun report(current: String?, currentBytes: Long) = onProgress(
-            BatchProgress(batch.id, BatchProgress.Phase.DOWNLOADING, doneBytes + currentBytes, totalBytes, filesDone, counted.size, current),
+            BatchProgress(batch.id, BatchProgress.Phase.DOWNLOADING, doneBytes + currentBytes, totalBytes, filesDone, totalFiles, current),
         )
 
         for (start in dao.runnableTasks(batch.id)) {
             var task = start
             dao.markRunning(task.id, clock())
             while (true) {
-                val listener = Listener(task.id) { b -> report(task.finalName ?: task.plannedName, b) }
+                val listener = Listener(task.id, onChanged = { now ->
+                    totalBytes += (now.size ?: 0L) - (task.size ?: 0L)
+                    task = dao.task(task.id) ?: task
+                }) { b -> report(task.finalName ?: task.plannedName, b) }
                 try {
                     val outcome = downloader.download(task.toJob(batch.skipExisting), dest, listener)
                     networkStreak = 0
@@ -168,7 +172,7 @@ class BatchRunner(
                         }
                         is FileOutcome.SkippedExisting -> {
                             dao.markSkipped(task.id, FailureReason.EXISTS, "Already in the folder", clock())
-                            doneBytes += task.size ?: 0L; filesDone++
+                            totalBytes -= task.size ?: 0L; totalFiles--
                         }
                     }
                     report(null, 0)
@@ -191,15 +195,17 @@ class BatchRunner(
                         is FailureDecision.Retry -> {
                             dao.recordAttempt(task.id, msg)
                             val attempts = task.attempts + 1
+                            dao.countFailure(task.id, if (d.kind == FailureDecision.Kind.CHECKSUM) 1 else 0,
+                                if (d.kind == FailureDecision.Kind.SERVER) 1 else 0, if (d.kind == FailureDecision.Kind.NETWORK) 1 else 0)
                             when (d.kind) {
-                                FailureDecision.Kind.CHECKSUM -> if (attempts >= policy.maxChecksumAttempts) {
+                                FailureDecision.Kind.CHECKSUM -> if (task.checksumAttempts + 1 >= policy.maxChecksumAttempts) {
                                     dao.markFailed(task.id, FailureReason.CHECKSUM, msg, clock()); break
                                 }
-                                FailureDecision.Kind.SERVER -> if (attempts >= policy.maxAttempts) {
+                                FailureDecision.Kind.SERVER -> if (task.serverAttempts + 1 >= policy.maxAttempts) {
                                     dao.markFailed(task.id, FailureReason.RETRIES_EXHAUSTED, msg, clock()); break
                                 }
                                 FailureDecision.Kind.NETWORK -> {
-                                    if (attempts >= policy.maxNetworkAttemptsTotal) {
+                                    if (task.networkAttempts + 1 >= policy.maxNetworkAttemptsTotal) {
                                         dao.markFailed(task.id, FailureReason.RETRIES_EXHAUSTED, msg, clock()); break
                                     }
                                     if (++networkStreak >= policy.maxAttempts) {
@@ -224,11 +230,14 @@ class BatchRunner(
         return RunResult.Finished(state)
     }
 
-    private inner class Listener(private val taskId: Long, private val onBytes: (Long) -> Unit) : FileJobListener {
+    private inner class Listener(private val taskId: Long, private val onChanged: suspend (RemoteFingerprint) -> Unit, private val onBytes: (Long) -> Unit) : FileJobListener {
         @Volatile var last = 0L
         private var persistedAt = 0L
         override suspend fun namesClaimed(finalName: String, tempName: String) = dao.claimNames(taskId, finalName, tempName)
-        override suspend fun remoteChanged(now: RemoteFingerprint) = dao.remoteChanged(taskId, now.size, now.md5, now.modifiedTime)
+        override suspend fun remoteChanged(now: RemoteFingerprint) {
+            dao.remoteChanged(taskId, now.size, now.md5, now.modifiedTime)
+            onChanged(now)
+        }
         override suspend fun checkpoint(md5State: String?) = dao.saveMd5State(taskId, md5State)
         override suspend fun finalizationReady(finalName: String, tempName: String, bytes: Long, md5: String) =
             dao.prepareFinalization(taskId, finalName, tempName, bytes, md5)
@@ -261,7 +270,7 @@ fun FileTaskEntity.toJob(skipExisting: Boolean) = FileJob(
     taskId = id, fileId = fileId, resourceKey = resourceKey, dirSegments = dirSegments, plannedName = plannedName,
     expected = RemoteFingerprint(size, md5, modifiedTime), finalName = finalName, tempName = tempName, skipExisting = skipExisting,
     md5State = md5State,
-    verifiedBytes = verifiedBytes, verifiedMd5 = verifiedMd5,
+    verifiedBytes = verifiedBytes, verifiedMd5 = verifiedMd5, refreshOnStart = true,
 )
 
 fun DownloadItemEntity.toPick() = PickedItem(

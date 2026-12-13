@@ -1,6 +1,11 @@
 package com.abhranil.stashd.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -26,15 +31,16 @@ import com.abhranil.stashd.ui.theme.StashdThemeExt
 /** Gradient bar from the tokens: 4 dp file, 6 dp item, 12 dp overall. */
 @Composable
 fun GradientProgressBar(fraction: Float, modifier: Modifier = Modifier, height: Dp = 6.dp, color: Color? = null) {
+    val animated by animateFloatAsState(fraction.coerceIn(0f, 1f), androidx.compose.animation.core.tween(240), label = "Verified download progress")
     val shape = RoundedCornerShape(height)
     Box(
-        modifier
+        modifier.semantics { progressBarRangeInfo = ProgressBarRangeInfo(fraction.coerceIn(0f, 1f), 0f..1f) }
             .fillMaxWidth()
             .height(height)
             .clip(shape)
             .background(MaterialTheme.colorScheme.surfaceContainerHighest),
     ) {
-        val fill = Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).fillMaxHeight().clip(shape)
+        val fill = Modifier.fillMaxWidth(animated).fillMaxHeight().clip(shape)
         if (color != null) Box(fill.background(color)) else Box(fill.background(StashdThemeExt.colors.progressBrush))
     }
 }

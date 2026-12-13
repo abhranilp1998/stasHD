@@ -39,6 +39,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -85,7 +87,11 @@ class DownloadsViewModel @Inject constructor(
     private val authorizer: DriveAuthorizer,
     private val account: SelectedAccount,
     handle: SavedStateHandle = SavedStateHandle(),
+    private val settings: com.abhranil.stashd.data.settings.SettingsStore? = null,
 ) : ViewModel() {
+    val preferences = (settings?.settings ?: flowOf(com.abhranil.stashd.data.settings.Settings()))
+        .stateIn(viewModelScope, SharingStarted.Eagerly, com.abhranil.stashd.data.settings.Settings())
+    fun hideGuide() = viewModelScope.launch { settings?.setGuideStep(6) }
     private val requestedBatchId = handle.get<Long>("batchId")
     val batch: StateFlow<DownloadBatchEntity?> = (requestedBatchId?.let { dao.batch(it) }
         ?: combine(dao.activeBatch(), dao.history()) { active, history -> active ?: history.firstOrNull() })
@@ -94,7 +100,12 @@ class DownloadsViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val failed: StateFlow<List<FileTaskEntity>> = batch.flatMapLatest { b -> b?.let { dao.failed(it.id) } ?: flowOf(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val cleanupCount = dao.pendingCleanupCount().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
     val live: StateFlow<ProgressSnapshot?> = bus.snapshot
+    val completed = batch.flatMapLatest { b -> b?.let { dao.completed(it.id) } ?: flowOf(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    private val _busy = MutableStateFlow(false)
+    val busy = _busy.asStateFlow()
 
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
@@ -106,7 +117,10 @@ class DownloadsViewModel @Inject constructor(
 
     fun pause() = act { controller.pause(it) }
     fun resume() { batch.value?.id?.let(::resumeBatch) }
-    fun resumeBatch(id: Long) = viewModelScope.launch {
+    fun resumeBatch(id: Long): kotlinx.coroutines.Job {
+        if (_busy.value) return kotlinx.coroutines.Job().apply { complete() }
+        _busy.value = true
+        return viewModelScope.launch {
         try {
             val b = dao.batchOnce(id) ?: return@launch
             if (b.state != BatchState.PAUSED) return@launch
@@ -124,6 +138,8 @@ class DownloadsViewModel @Inject constructor(
             } else if (b.pauseReason != PauseReason.DESTINATION_REVOKED) controller.resume(id)
             _error.value = null
         } catch (e: CancellationException) { throw e } catch (e: Exception) { _error.value = e.message ?: "Couldn't resume this download." }
+        finally { _busy.value = false }
+        }
     }
     fun consentLaunched() { _consentIntent.value = null }
     fun onConsentResult(code: Int, data: Intent?) {
@@ -145,9 +161,12 @@ class DownloadsViewModel @Inject constructor(
     }
 
     private fun actOn(id: Long, block: suspend (Long) -> Unit) {
+        if (_busy.value) return
+        _busy.value = true
         viewModelScope.launch {
             try { block(id); _error.value = null } catch (e: CancellationException) { throw e }
             catch (e: Exception) { _error.value = e.message ?: "Couldn't update this download." }
+            finally { _busy.value = false }
         }
     }
 }
@@ -157,6 +176,7 @@ fun DownloadsScreen(
     onBack: () -> Unit,
     onNotificationPreview: () -> Unit,
     onHistory: () -> Unit,
+    onHelp: () -> Unit = {},
     onSignIn: () -> Unit,
     onRestarted: (Long) -> Unit,
     resumeBatchId: Long? = null,
@@ -187,6 +207,11 @@ fun DownloadsScreen(
         resumeBatchId?.let { vm.resumeBatch(it); onResumeHandled() }
         onPauseOrDispose { }
     }
+    val network by rememberNetworkState()
+    val busy by vm.busy.collectAsState()
+    val completed by vm.completed.collectAsState()
+    val cleanupCount by vm.cleanupCount.collectAsState()
+    val preferences by vm.preferences.collectAsState()
     val live = liveAll?.takeIf { it.batchId == batch?.id }
 
     Scaffold(
@@ -212,16 +237,26 @@ fun DownloadsScreen(
             Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            if (cleanupCount > 0) item {
+                Text("$cleanupCount unfinished files still need cleanup. Completed files are safe.")
+                androidx.compose.material3.TextButton(onClick = onHelp) { Text("Restore access and retry cleanup") }
+            }
+            if (preferences.guideStep < 6) item {
+                GuideCard(if (b.state.isActive) 4 else 5, onSkip = vm::hideGuide)
+            }
             item {
                 Column(
                     Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, StashdRadii.heroCard).padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Overline(stateLabel(b, live), color = MaterialTheme.colorScheme.primary)
+                    Overline(if (b.state.isActive && b.state != BatchState.PAUSED && (!network.first || (b.wifiOnly && network.second)))
+                        (if (!network.first) "Waiting for a connection" else "Waiting for an unmetered connection") else stateLabel(b, live), color = MaterialTheme.colorScheme.primary)
                     Text(b.rootName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Save location: ${android.net.Uri.decode(b.destTreeUri).substringAfterLast(':')}", style = MaterialTheme.typography.labelMedium)
                     if (b.state == BatchState.EXPANDING) {
                         Text("Scanning folders\u2026 ${live?.foldersScanned ?: 0} scanned, ${live?.totalFiles ?: 0} files found", style = MaterialTheme.typography.bodyMedium)
-                        GradientProgressBar(0f, height = 12.dp)
+                        if (live?.expanding == true) androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        else Text("Android will start scanning when the network and system allow it.", style = MaterialTheme.typography.labelMedium)
                     } else {
                         Text("${(fraction * 100).toInt()}%", style = MaterialTheme.typography.displayLarge)
                         Text("${formatBytes(done)} of ${formatBytes(total)}", style = MaterialTheme.typography.bodyMedium)
@@ -251,27 +286,37 @@ fun DownloadsScreen(
                 }
             }
             item {
+                if (busy) Text("Updating download…", style = MaterialTheme.typography.labelMedium)
+                OutlinedButton(onClick = { openDownloaded(context, b.destTreeUri, folder = true) }) { Text("Open destination folder") }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     when (b.state) {
                         BatchState.EXPANDING, BatchState.QUEUED, BatchState.RUNNING -> {
-                            Button(onClick = vm::pause, modifier = Modifier.weight(1f)) { Text("Pause") }
-                            OutlinedButton(onClick = vm::cancel) { Text("Cancel") }
+                            Button(enabled = !busy, onClick = vm::pause, modifier = Modifier.weight(1f)) { Text("Pause") }
+                            OutlinedButton(enabled = !busy, onClick = vm::cancel) { Text("Cancel") }
                         }
                         BatchState.PAUSED -> {
                             if (signInRequired) Button(onClick = onSignIn, modifier = Modifier.weight(1f)) { Text("Sign in") }
                             else if (b.pauseReason == PauseReason.DESTINATION_REVOKED) Button(onClick = { picker.launch(b.destTreeUri.toUri()) }, modifier = Modifier.weight(1f)) { Text("Choose folder") }
-                            else Button(onClick = vm::resume, modifier = Modifier.weight(1f)) { Text("Resume") }
-                            OutlinedButton(onClick = vm::cancel) { Text("Cancel") }
+                            else Button(enabled = !busy, onClick = vm::resume, modifier = Modifier.weight(1f)) { Text("Resume") }
+                            OutlinedButton(enabled = !busy, onClick = vm::cancel) { Text("Cancel") }
                         }
-                        BatchState.COMPLETED_WITH_ERRORS -> Button(onClick = vm::retryFailed, modifier = Modifier.weight(1f)) { Text("Retry failed files") }
+                        BatchState.COMPLETED_WITH_ERRORS -> Button(enabled = !busy, onClick = vm::retryFailed, modifier = Modifier.weight(1f)) { Text("Retry failed files") }
                         BatchState.FAILED, BatchState.CANCELLED -> Button(onClick = { vm.restart(onRestarted) }, modifier = Modifier.weight(1f)) { Text("Download again") }
                         else -> Unit
                     }
                 }
             }
+            if (b.state == BatchState.COMPLETED || b.state == BatchState.COMPLETED_WITH_ERRORS) item {
+                Text("Saved locally. Your Drive originals are unchanged.", style = MaterialTheme.typography.bodyMedium)
+            }
+            items(completed, key = { "saved-${it.id}" }) { file ->
+                androidx.compose.material3.TextButton(onClick = { file.finalUri?.let { openDownloaded(context, it) } }) {
+                    Text("Open ${file.finalName ?: file.plannedName}")
+                }
+            }
             if (b.state == BatchState.PAUSED || b.state.isActive) item {
                 Text(
-                    "Pause keeps partial files and resumes where it stopped. Cancel deletes unfinished partial files; files that finished stay.",
+                    "Pause keeps partial files and resumes where it stopped. Cancel removes unfinished partial files when possible; cleanup failures remain visible and can be retried in Help. Completed files stay.",
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -308,4 +353,35 @@ private fun stateLabel(b: DownloadBatchEntity, live: ProgressSnapshot?): String 
     BatchState.COMPLETED_WITH_ERRORS -> "done with errors"
     BatchState.CANCELLED -> "cancelled"
     BatchState.FAILED -> "failed"
+}
+
+private fun openDownloaded(context: android.content.Context, value: String, folder: Boolean = false) {
+    try {
+        val raw = value.toUri()
+        val uri = if (folder) android.provider.DocumentsContract.buildDocumentUriUsingTree(raw,
+            android.provider.DocumentsContract.getTreeDocumentId(raw)) else raw
+        val extension = value.substringAfterLast('.', "").lowercase()
+        val type = if (folder) "vnd.android.document/directory" else android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "*/*"
+        context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+    } catch (_: Exception) {
+        android.widget.Toast.makeText(context, "No file manager or viewer could open this. Use your Files app and the destination shown in Stashd.", android.widget.Toast.LENGTH_LONG).show()
+    }
+}
+
+/** Listen to Android rather than polling while the OS holds a constrained job. */
+@Composable
+private fun rememberNetworkState(): State<Pair<Boolean, Boolean>> {
+    val context = LocalContext.current
+    return produceState(true to false, context) {
+        val manager = context.getSystemService(android.net.ConnectivityManager::class.java)
+        fun update() { value = (manager.activeNetwork != null) to manager.isActiveNetworkMetered }
+        val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) = update()
+            override fun onLost(network: android.net.Network) = update()
+            override fun onCapabilitiesChanged(network: android.net.Network, capabilities: android.net.NetworkCapabilities) = update()
+        }
+        update()
+        manager.registerDefaultNetworkCallback(callback)
+        awaitDispose { manager.unregisterNetworkCallback(callback) }
+    }
 }

@@ -65,86 +65,98 @@ class DownloadController(
 ) {
     /** A force-stop/Task Manager Stop can kill us without any callback. Never silently restart it. */
     suspend fun reconcileInterrupted(userStoppedAt: Long? = null) {
-        val id = dao.activeBatchId() ?: return
-        val batch = dao.batchOnce(id) ?: return
-        if (batch.state == BatchState.PAUSED || registry.isRunning(id)) return
-        val stoppedByUser = userStoppedAt != null && batch.createdAt <= userStoppedAt
-        if (!stoppedByUser && scheduler.isScheduled(id)) return
-        dao.requeueRunning(id)
-        dao.pauseInterrupted(id)
-        if (stoppedByUser) scheduler.unschedule(id)
+        transitions.withLock {
+            val id = dao.activeBatchId() ?: return
+            val batch = dao.batchOnce(id) ?: return
+            if (batch.state == BatchState.PAUSED || registry.isRunning(id)) return
+            val stoppedByUser = userStoppedAt != null && batch.createdAt <= userStoppedAt
+            if (!stoppedByUser && scheduler.isScheduled(id)) return
+            dao.requeueRunning(id)
+            dao.pauseInterrupted(id)
+            if (stoppedByUser) scheduler.unschedule(id)
+        }
     }
 
     suspend fun create(req: NewBatch): Long {
-        require(req.picks.isNotEmpty()) { "Nothing selected" }
-        val id = dao.createBatch(
-            DownloadBatchEntity(
-                rootFolderId = req.rootFolderId, rootName = req.rootName, destTreeUri = req.destTreeUri,
-                keepStructure = req.keepStructure, wifiOnly = req.wifiOnly, skipExisting = req.skipExisting,
-                state = BatchState.EXPANDING, createdAt = clock(),
-            ),
-            req.picks.mapIndexed { i, p -> p.toEntity(i) },
-        )
-        scheduler.schedule(dao.batchOnce(id)!!)
-        return id
+        transitions.withLock {
+            require(req.picks.isNotEmpty()) { "Nothing selected" }
+            val id = dao.createBatch(
+                DownloadBatchEntity(
+                    rootFolderId = req.rootFolderId, rootName = req.rootName, destTreeUri = req.destTreeUri,
+                    keepStructure = req.keepStructure, wifiOnly = req.wifiOnly, skipExisting = req.skipExisting,
+                    state = BatchState.EXPANDING, createdAt = clock(),
+                ),
+                req.picks.mapIndexed { i, p -> p.toEntity(i) },
+            )
+            scheduleSafely(id)
+            return id
+        }
     }
 
     suspend fun pause(batchId: Long, reason: PauseReason = PauseReason.USER) {
-        val b = dao.batchOnce(batchId) ?: return
-        if (!b.state.isActive || b.state == BatchState.PAUSED) return
-        dao.setBatchState(batchId, BatchState.PAUSED, reason, null)
-        registry.stop(batchId)
-        scheduler.unschedule(batchId)
+        transitions.withLock {
+            val b = dao.batchOnce(batchId) ?: return
+            if (!b.state.isActive || b.state == BatchState.PAUSED) return
+            dao.setBatchState(batchId, BatchState.PAUSED, reason, null)
+            registry.stop(batchId)
+            scheduler.unschedule(batchId)
+        }
     }
 
     suspend fun resume(batchId: Long) {
-        val b = dao.batchOnce(batchId) ?: return
-        if (b.state != BatchState.PAUSED) return
-        dao.setBatchState(batchId, BatchState.QUEUED, null, null)
-        scheduler.schedule(dao.batchOnce(batchId)!!)
+        transitions.withLock {
+            val b = dao.batchOnce(batchId) ?: return
+            if (b.state != BatchState.PAUSED) return
+            dao.setBatchState(batchId, BatchState.QUEUED, null, null)
+            scheduleSafely(batchId)
+        }
     }
 
     /** Completed files keep their URIs; only unfinished files restart when the destination changes. */
     suspend fun restoreDestination(batchId: Long, treeUri: String) {
-        val batch = dao.batchOnce(batchId) ?: return
-        require(batch.state == BatchState.PAUSED) { "Pause the download before restoring folder access." }
-        destinations.open(treeUri).checkAccess()
-        if (batch.destTreeUri != treeUri) {
-            registry.stop(batchId)
-            deletePartials(batch)
-            dao.replaceDestination(batchId, treeUri)
+        transitions.withLock {
+            val batch = dao.batchOnce(batchId) ?: return
+            require(batch.state == BatchState.PAUSED) { "Pause the download before restoring folder access." }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { destinations.open(treeUri).checkAccess() }
+            if (batch.destTreeUri != treeUri) {
+                registry.stop(batchId)
+                deletePartials(batch)
+                dao.replaceDestination(batchId, treeUri)
+        }
         }
     }
 
     suspend fun cancel(batchId: Long) {
-        val b = dao.batchOnce(batchId) ?: return
-        if (!b.state.isActive) return
-        dao.finishBatch(batchId, BatchState.CANCELLED, null, clock())
-        registry.stop(batchId)
-        scheduler.unschedule(batchId)
-        deletePartials(b)
-        dao.cancelOpenTasks(batchId)
+        transitions.withLock {
+            val b = dao.batchOnce(batchId) ?: return
+            if (!b.state.isActive) return
+            dao.finishBatch(batchId, BatchState.CANCELLED, null, clock())
+            registry.stop(batchId)
+            scheduler.unschedule(batchId)
+            deletePartials(b)
+            dao.cancelOpenTasks(batchId)
+        }
     }
 
     /** Re-queues FAILED files of a finished batch (keeps their temp files, so they resume). */
     suspend fun retryFailed(batchId: Long) {
-        val b = dao.batchOnce(batchId) ?: return
-        if (b.state != BatchState.COMPLETED_WITH_ERRORS) return
-        dao.activeBatchId()?.let { throw ActiveBatchExists(it) }
-        if (dao.requeueFailed(batchId) == 0) return
-        dao.setBatchState(batchId, BatchState.QUEUED, null, null)
-        scheduler.schedule(dao.batchOnce(batchId)!!)
+        transitions.withLock {
+            val b = dao.batchOnce(batchId) ?: return
+            if (b.state != BatchState.COMPLETED_WITH_ERRORS) return
+            if (!dao.activateRetry(batchId)) return
+            scheduleSafely(batchId)
+        }
     }
 
     /** History: retry ONE failed file of a finished batch (its partial is kept, so it resumes). */
     suspend fun retryFile(taskId: Long) {
-        val t = dao.task(taskId) ?: return
-        val b = dao.batchOnce(t.batchId) ?: return
-        if (b.state != BatchState.COMPLETED_WITH_ERRORS) return
-        dao.activeBatchId()?.let { throw ActiveBatchExists(it) }
-        if (dao.requeueOneFailed(taskId) == 0) return
-        dao.setBatchState(b.id, BatchState.QUEUED, null, null)
-        scheduler.schedule(dao.batchOnce(b.id)!!)
+        transitions.withLock {
+            val t = dao.task(taskId) ?: return
+            val b = dao.batchOnce(t.batchId) ?: return
+            if (b.state != BatchState.COMPLETED_WITH_ERRORS) return
+            if (!dao.activateRetry(b.id, taskId)) return
+            scheduleSafely(b.id)
+        }
     }
 
     /**
@@ -152,29 +164,67 @@ class DownloadController(
      * with skip-existing on, so files that already finished aren't downloaded twice. Returns the new batch id.
      */
     suspend fun restart(batchId: Long): Long? {
-        val b = dao.batchOnce(batchId) ?: return null
-        if (b.state != BatchState.CANCELLED && b.state != BatchState.FAILED) return null
-        val items = dao.items(batchId)
-        if (items.isEmpty()) return null
-        val id = dao.createBatch(
-            b.copy(id = 0, state = BatchState.EXPANDING, pauseReason = null, message = null, skipExisting = true,
-                totalBytes = 0, totalFiles = 0, skippedFiles = 0, duplicatesRemoved = 0, createdAt = clock(), startedAt = null, finishedAt = null),
-            items.map { it.copy(id = 0, batchId = 0) },
-        )
-        scheduler.schedule(dao.batchOnce(id)!!)
-        return id
-    }
-
-    /** History: remove a finished batch's record (files on the phone are not touched). */
-    suspend fun forget(batchId: Long) { dao.deleteFinishedBatch(batchId) }
-
-    private suspend fun deletePartials(b: DownloadBatchEntity) {
-        val dest = runCatching { destinations.open(b.destTreeUri) }.getOrNull() ?: return
-        for (t in dao.tasksWithPartials(b.id)) {
-            runCatching { dest.dir(t.dirSegments).delete(t.tempName!!) }
-                .onFailure { Log.w(TAG, "couldn't delete partial for task ${t.id}: ${it.javaClass.simpleName}") }
+        transitions.withLock {
+            val b = dao.batchOnce(batchId) ?: return null
+            if (b.state.isActive) return null
+            val items = dao.items(batchId)
+            if (items.isEmpty()) return null
+            val id = dao.createBatch(
+                b.copy(id = 0, state = BatchState.EXPANDING, pauseReason = null, message = null, skipExisting = true,
+                    totalBytes = 0, totalFiles = 0, skippedFiles = 0, duplicatesRemoved = 0, createdAt = clock(), startedAt = null, finishedAt = null),
+                items.map { it.copy(id = 0, batchId = 0) },
+            )
+            scheduleSafely(id)
+            return id
         }
     }
 
-    companion object { private const val TAG = "Stashd/Ctl" }
+    /** History: remove a finished batch's record (files on the phone are not touched). */
+    suspend fun forget(batchId: Long) = transitions.withLock {
+        val b = dao.batchOnce(batchId) ?: return@withLock
+        check(!b.state.isActive) { "Finish or cancel this download first." }
+        deletePartials(b)
+        cleanupPendingUnlocked()
+        check(dao.pendingCleanup().none { it.id.startsWith("$batchId:") }) { "Some unfinished files could not be removed. Restore folder access and retry cleanup in Help before removing this record." }
+        dao.deleteFinishedBatch(batchId)
+    }
+
+    private suspend fun scheduleSafely(id: Long) {
+        try { scheduler.schedule(dao.batchOnce(id)!!) }
+        catch (e: Exception) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                dao.pauseInterrupted(id)
+            }
+            throw e
+        }
+    }
+
+    private suspend fun deletePartials(b: DownloadBatchEntity) {
+        for (t in dao.tasksWithPartials(b.id)) {
+            dao.saveCleanup(com.abhranil.stashd.data.db.PendingCleanupEntity(
+                id = "${b.id}:${t.id}", treeUri = b.destTreeUri, dirSegments = t.dirSegments, tempName = t.tempName!!))
+        }
+        cleanupPendingUnlocked()
+    }
+
+    /** Durable backlog survives cancellation, destination replacement and process death. */
+    suspend fun cleanupPending(): Int = transitions.withLock { cleanupPendingUnlocked() }
+
+    private suspend fun cleanupPendingUnlocked(): Int {
+        var remaining = 0
+        for (entry in dao.pendingCleanup()) {
+            try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val dest = destinations.open(entry.treeUri)
+                    dest.checkAccess()
+                    dest.dir(entry.dirSegments).delete(entry.tempName)
+                }
+                dao.removeCleanup(entry.id)
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { remaining++ }
+        }
+        return remaining
+    }
+
+    companion object { private const val TAG = "Stashd/Ctl"; private val transitions = Mutex() }
 }

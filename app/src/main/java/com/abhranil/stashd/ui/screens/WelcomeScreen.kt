@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import androidx.compose.foundation.background
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +25,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -39,6 +42,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,6 +77,7 @@ class AuthViewModel @Inject constructor(
     val signInClient: SignInClient,
     private val authorizer: DriveAuthorizer,
     private val settings: SettingsStore,
+    private val session: com.abhranil.stashd.data.auth.AccountSession,
 ) : ViewModel() {
     private val _state = MutableStateFlow<WelcomeState>(WelcomeState.Idle)
     val state: StateFlow<WelcomeState> = _state.asStateFlow()
@@ -83,6 +89,17 @@ class AuthViewModel @Inject constructor(
         return signInClient.isConfigured
     }
 
+init {
+        viewModelScope.launch {
+            if (handle.get<Boolean>("autoStart") != true && settings.email() != null) {
+                _state.value = WelcomeState.Working
+                _state.value = try {
+                    if (authorizer.authorize() == AuthorizationOutcome.Granted) WelcomeState.Done else WelcomeState.Idle
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { WelcomeState.Idle }
+            }
+        }
+    }
+
     fun start(activity: Activity) {
         if (_state.value == WelcomeState.Working) return
         if (!signInClient.isConfigured) { _state.value = WelcomeState.Done; return }
@@ -90,6 +107,7 @@ class AuthViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val account = signInClient.signIn(activity)
+                if (settings.email() != account.email) session.signOut()
                 settings.setAccount(account.email)
                 authorizer.onAccountChanged(account.email)
             } catch (e: SignInCancelledException) {
@@ -123,7 +141,10 @@ class AuthViewModel @Inject constructor(
 
 /** Screen 1 · Welcome and Google sign-in. */
 @Composable
-fun WelcomeScreen(onSignedIn: () -> Unit, vm: AuthViewModel = hiltViewModel()) {
+fun WelcomeScreen(onSignedIn: () -> Unit, onHelp: () -> Unit = {}, vm: AuthViewModel = hiltViewModel()) {
+    var entered by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    LaunchedEffect(Unit) { entered = true }
+    val logoScale by androidx.compose.animation.core.animateFloatAsState(if (entered) 1f else 0.92f, androidx.compose.animation.core.tween(260), label = "Stashd entrance")
     val context = LocalContext.current
     val state by vm.state.collectAsState()
     val launchConsent = rememberConsentLauncher(vm::onConsentResult)
@@ -140,16 +161,18 @@ fun WelcomeScreen(onSignedIn: () -> Unit, vm: AuthViewModel = hiltViewModel()) {
         Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .safeDrawingPadding()
+            .safeDrawingPadding().verticalScroll(rememberScrollState())
             .padding(horizontal = 28.dp, vertical = 24.dp),
     ) {
         Box(
-            Modifier.size(76.dp).clip(RoundedCornerShape(24.dp))
+            Modifier.size(76.dp).then(Modifier.graphicsLayer { scaleX = logoScale; scaleY = logoScale }).clip(RoundedCornerShape(24.dp))
                 .background(Brush.linearGradient(StashdThemeExt.colors.progressGradient)),
             contentAlignment = Alignment.Center,
-        ) { Icon(Icons.Rounded.Download, null, tint = Color(0xFF05261F), modifier = Modifier.size(40.dp)) }
+        ) { Icon(androidx.compose.ui.res.painterResource(com.abhranil.stashd.R.drawable.ic_stashd_mark), "Stashd", tint = Color(0xFF05261F), modifier = Modifier.size(40.dp)) }
 
         Spacer(Modifier.height(28.dp))
+        Text("Stashd", style = MaterialTheme.typography.titleLarge)
+        Spacer(Modifier.height(12.dp))
         Text("Your Drive,", style = MaterialTheme.typography.displayMedium)
         Text("on your phone.", style = MaterialTheme.typography.displayMedium, color = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.height(14.dp))
@@ -163,10 +186,10 @@ fun WelcomeScreen(onSignedIn: () -> Unit, vm: AuthViewModel = hiltViewModel()) {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text("Before your first download", style = MaterialTheme.typography.titleMedium)
-            Text("Choose where to save files. Allow notifications to see progress and pause or cancel without reopening the app.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Google sign-in identifies your account. Drive access lets Stashd read and download files; it cannot change your Drive originals. Google grants read access across Drive, while Stashd downloads only your selections.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(24.dp))
         if (!vm.signInClient.isConfigured) {
             PlaceholderNote("Sample data only. Files are generated locally; Google Drive is not connected.")
             Spacer(Modifier.height(12.dp))
@@ -182,13 +205,20 @@ fun WelcomeScreen(onSignedIn: () -> Unit, vm: AuthViewModel = hiltViewModel()) {
         Button(
             onClick = { (context as? Activity)?.let(vm::start) },
             enabled = !working,
-            modifier = Modifier.fillMaxWidth().height(56.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF1F4F8), contentColor = Color(0xFF111111)),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF2F2F2), contentColor = Color(0xFF1F1F1F)),
         ) {
-            if (working) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = Color(0xFF111111))
-            else Text(if (vm.signInClient.isConfigured) "Continue with Google" else "Continue (demo)", style = MaterialTheme.typography.labelLarge)
+            if (working) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = Color(0xFF1F1F1F))
+            else {
+                if (vm.signInClient.isConfigured) {
+                    androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(com.abhranil.stashd.R.drawable.google_g), "Google", Modifier.size(20.dp))
+                    Spacer(Modifier.width(12.dp))
+                }
+                Text(if (vm.signInClient.isConfigured) "Continue with Google" else "Continue (demo)", style = MaterialTheme.typography.labelLarge)
+            }
         }
         Spacer(Modifier.height(16.dp))
+        androidx.compose.material3.TextButton(onClick = onHelp, modifier = Modifier.fillMaxWidth()) { Text("How it works · Privacy & permissions") }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.Lock, null, tint = StashdThemeExt.colors.muted, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(8.dp))

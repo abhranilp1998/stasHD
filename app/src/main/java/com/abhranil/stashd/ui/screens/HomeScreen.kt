@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Downloading
@@ -63,6 +64,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -86,10 +88,14 @@ class HomeViewModel @Inject constructor(
     private val rootDao: DriveRootDao,
     private val drive: DriveRepository,
     private val authorizer: DriveAuthorizer,
+    private val settings: com.abhranil.stashd.data.settings.SettingsStore? = null,
 ) : ViewModel() {
     private val _state = MutableStateFlow(HomeUiState())
     val state: StateFlow<HomeUiState> = _state.asStateFlow()
     val recents = rootDao.recent()
+    val preferences = (settings?.settings ?: kotlinx.coroutines.flow.flowOf(com.abhranil.stashd.data.settings.Settings()))
+        .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, com.abhranil.stashd.data.settings.Settings())
+    fun hideGuide() = viewModelScope.launch { settings?.setGuideStep(6) }
     val demoMode: Boolean get() = DriveMode.useFake
 
     /** The one in-flight validation; superseded by any edit or a newer Open. */
@@ -163,11 +169,13 @@ class HomeViewModel @Inject constructor(
 fun HomeScreen(
     onOpenFolder: (id: String, resourceKey: String?, name: String) -> Unit,
     onHistory: () -> Unit,
+    onHelp: () -> Unit = {},
     onDownloads: () -> Unit,
     onSignedOut: (switchAccount: Boolean) -> Unit = {},
     vm: HomeViewModel = hiltViewModel(),
 ) {
     val state by vm.state.collectAsState()
+    val preferences by vm.preferences.collectAsState()
     val recents by vm.recents.collectAsState(initial = emptyList())
     @Suppress("DEPRECATION") val clipboard = LocalClipboardManager.current
     val launchConsent = rememberConsentLauncher(vm::onConsentResult)
@@ -182,6 +190,7 @@ fun HomeScreen(
     Scaffold(
         topBar = {
             StashdTopBar("Stashd", actions = {
+                IconButton(onClick = onHelp) { Icon(Icons.Rounded.Info, "Help and permissions") }
                 IconButton(onClick = onDownloads) { Icon(Icons.Rounded.Downloading, "Downloads") }
                 IconButton(onClick = onHistory) { Icon(Icons.Rounded.History, "History") }
                 AccountMenu(onSignedOut = onSignedOut)
@@ -191,6 +200,8 @@ fun HomeScreen(
     ) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
             item {
+                if (preferences.guideStep < 6) GuideCard(step = 0, onContinue = onHelp, onSkip = vm::hideGuide)
+                Spacer(Modifier.height(12.dp))
                 Column(
                     Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, MaterialTheme.shapes.large).padding(18.dp),
                 ) {
@@ -208,7 +219,7 @@ fun HomeScreen(
                         singleLine = true,
                         isError = state.error != null,
                         supportingText = {
-                            Text(state.error ?: state.parsed?.let { "Folder id ${it.id.take(10)}\u2026" + if (it.resourceKey != null) " \u00b7 resource key" else "" } ?: "")
+                            Text(state.error ?: state.parsed?.let { "Drive folder link recognized" } ?: "")
                         },
                         shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth(),
@@ -243,7 +254,7 @@ fun HomeScreen(
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
                         Text(root.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(if (root.resourceKey != null) "Shared link \u00b7 resource key" else "Shared folder", style = MaterialTheme.typography.labelMedium)
+                        Text(if (root.resourceKey != null) "Shared folder link" else "Shared folder", style = MaterialTheme.typography.labelMedium)
                     }
                     Icon(Icons.Rounded.ChevronRight, null, tint = StashdThemeExt.colors.muted)
                 }

@@ -10,6 +10,16 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -85,7 +95,7 @@ import com.abhranil.stashd.ui.theme.StashdThemeExt
 @Composable
 fun BrowserScreen(onBack: () -> Unit, onStarted: () -> Unit, vm: BrowserViewModel = hiltViewModel()) {
     val state by vm.state.collectAsState()
-    var showSheet by remember { mutableStateOf(false) }
+    var showSheet by rememberSaveable { mutableStateOf(false) }
     val launchConsent = rememberConsentLauncher(vm::onConsentResult)
 
     BackHandler(enabled = state.stack.size > 1) { vm.back() }
@@ -97,10 +107,12 @@ fun BrowserScreen(onBack: () -> Unit, onStarted: () -> Unit, vm: BrowserViewMode
         topBar = { StashdTopBar(state.current.name, onBack = { if (!vm.back()) onBack() }) },
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            if (state.selected.isNotEmpty()) SelectionBar(state, onClear = vm::clearSelection, onDownload = { showSheet = true })
+            AnimatedVisibility(state.selected.isNotEmpty()) { SelectionBar(state, onClear = vm::clearSelection, onDownload = { showSheet = true }) }
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
+            val preferences by vm.settings.collectAsState()
+            if (preferences.guideStep < 6) GuideCard(step = if (state.selected.isEmpty()) 1 else 2, onSkip = vm::dismissGuide)
             Breadcrumbs(state.stack, onCrumb = vm::goTo)
             WholeFolderRow(state, onToggle = vm::toggleCurrentFolder)
             when (val c = state.content) {
@@ -171,7 +183,7 @@ private fun WholeFolderRow(state: BrowserUiState, onToggle: () -> Unit) {
             .padding(horizontal = 6.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Checkbox(checked = on, enabled = via == null, onCheckedChange = { onToggle() })
+        Checkbox(checked = on, enabled = via == null, onCheckedChange = { onToggle() }, modifier = Modifier.semantics { contentDescription = "Select folder ${state.current.name}" })
         Icon(Icons.Rounded.Download, null, tint = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
@@ -254,14 +266,15 @@ private fun FolderList(c: FolderContent.Loaded, state: BrowserUiState, vm: Brows
         }
         items(c.items, key = DriveItem::id) { item ->
             val on = covered || state.isChecked(item)
+            val rowColor by animateColorAsState(if (on) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f) else MaterialTheme.colorScheme.background, label = "Selection highlight")
             Row(
                 Modifier.fillMaxWidth().padding(vertical = 2.dp)
-                    .background(if (on) MaterialTheme.colorScheme.primary.copy(alpha = 0.06f) else MaterialTheme.colorScheme.background, MaterialTheme.shapes.medium)
+                    .background(rowColor, MaterialTheme.shapes.medium)
                     .clickable { if (item.isFolder) vm.open(item) else vm.toggle(item) }
                     .padding(horizontal = 6.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Checkbox(checked = on, enabled = !covered, onCheckedChange = { vm.toggle(item) })
+                Checkbox(checked = on, enabled = !covered, onCheckedChange = { vm.toggle(item) }, modifier = Modifier.semantics { contentDescription = "Select ${item.name}" })
                 when {
                     item.isFolder -> IconTile(Icons.Rounded.Folder, MaterialTheme.colorScheme.secondary, MaterialTheme.colorScheme.secondaryContainer, size = 40.dp)
                     item.mimeType.startsWith("audio/") -> IconTile(Icons.Rounded.AudioFile, MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primaryContainer, size = 40.dp)
@@ -294,19 +307,21 @@ private fun FolderList(c: FolderContent.Loaded, state: BrowserUiState, vm: Brows
 
 @Composable
 private fun SelectionBar(state: BrowserUiState, onClear: () -> Unit, onDownload: () -> Unit) {
-    Row(
-        Modifier.navigationBarsPadding().padding(12.dp).fillMaxWidth()
+    Column(
+        Modifier.navigationBarsPadding().padding(12.dp).fillMaxWidth().animateContentSize()
             .background(MaterialTheme.colorScheme.surfaceContainerHighest, MaterialTheme.shapes.large)
             .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(Modifier.weight(1f)) {
+        Column {
             Text("${state.selected.size} selected", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             Text(selectionSummary(state), style = MaterialTheme.typography.titleSmall, maxLines = 2)
         }
-        TextButton(onClick = onClear) { Text("Clear") }
-        Button(onClick = onDownload, modifier = Modifier.height(52.dp)) {
-            Icon(Icons.Rounded.Download, null); Spacer(Modifier.width(8.dp)); Text("Download")
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = onClear) { Text("Clear") }
+            Button(onClick = onDownload, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Rounded.Download, null); Spacer(Modifier.width(8.dp)); Text("Review download")
+            }
         }
     }
 }
@@ -321,13 +336,17 @@ private fun DestinationSheet(vm: BrowserViewModel, summary: String, count: Int, 
     val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { onStart() }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         if (uri != null) {
-            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            vm.setDestination(uri.toString())
+            try {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                vm.setDestination(uri.toString())
+            } catch (_: SecurityException) { vm.reportStartError("Folder access could not be saved. Choose a writable folder again.") }
         }
     }
-    Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Download $count ${if (count == 1) "item" else "items"}", style = MaterialTheme.typography.titleLarge)
         Text(summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Stashd creates local copies. Google Docs/Sheets/Slides and empty folders are omitted. Folder sizes are known after scanning.", style = MaterialTheme.typography.bodyMedium)
+        Text("Folder access lets Stashd write, resume, rename and remove its unfinished files inside the location you choose.", style = MaterialTheme.typography.bodyMedium)
         Overline("Save to")
         Row(
             Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background, StashdRadii.listCard).padding(14.dp),
@@ -340,17 +359,18 @@ private fun DestinationSheet(vm: BrowserViewModel, summary: String, count: Int, 
             OutlinedButton(onClick = { picker.launch(null) }) { Text("Change") }
         }
         Overline("Options")
-        OptionRow("Keep folder structure", "Each album lands in its own folder", settings.keepStructure, vm::setKeepStructure)
+        OptionRow("Keep folder structure", "Keep the selected folders and subfolders", settings.keepStructure, vm::setKeepStructure)
         OptionRow("Unmetered networks only", "Wait when the connection is marked as metered", settings.wifiOnly, vm::setWifiOnly)
         OptionRow("Skip files already on phone", "Matched by name and size", settings.skipExisting, vm::setSkipExisting)
+        Text("Notifications show progress and Pause/Cancel controls. Downloads still work if you decline; reopen Stashd for controls.", style = MaterialTheme.typography.bodyMedium)
         startError?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(onClick = { vm.clearStartError(); onCancel() }) { Text("Cancel") }
             Button(
                 onClick = {
                     val needsAsk = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                    if (needsAsk) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS) else onStart()
+                        !settings.notificationsAsked && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    if (needsAsk) { vm.markNotificationsAsked(); notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS) } else onStart()
                 },
                 enabled = settings.lastDestTreeUri != null,
                 modifier = Modifier.weight(1f),
@@ -361,11 +381,11 @@ private fun DestinationSheet(vm: BrowserViewModel, summary: String, count: Int, 
 
 @Composable
 private fun OptionRow(title: String, detail: String, value: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().toggleable(value = value, role = Role.Switch, onValueChange = onChange), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleSmall)
             Text(detail, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(checked = value, onCheckedChange = onChange)
+        Switch(checked = value, onCheckedChange = null)
     }
 }

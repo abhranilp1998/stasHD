@@ -151,7 +151,7 @@ class GoogleTokenProvider(
     }
 
     private fun apiMessage(e: ApiException) = when (e.statusCode) {
-        DEVELOPER_ERROR -> "OAuth client misconfigured (package name / SHA-1 / Drive API). See SETUP.md."
+        DEVELOPER_ERROR -> "Google sign-in is not configured for this build. Install the latest Stashd release or report the version through Help."
         NETWORK_ERROR -> "No connection to Google. Check the network and try again."
         else -> e.message ?: "Google authorization failed (${e.statusCode})."
     }

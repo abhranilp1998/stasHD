@@ -168,6 +168,9 @@ data class FileTaskEntity(
     val bytesDone: Long = 0,
     val state: TaskState = TaskState.QUEUED,
     val attempts: Int = 0,
+    @androidx.room.ColumnInfo(defaultValue = "0") val checksumAttempts: Int = 0,
+    @androidx.room.ColumnInfo(defaultValue = "0") val serverAttempts: Int = 0,
+    @androidx.room.ColumnInfo(defaultValue = "0") val networkAttempts: Int = 0,
     val errorReason: FailureReason? = null,
     val errorMessage: String? = null,
     val finalUri: String? = null,
@@ -199,3 +202,10 @@ data class BatchTotals(
     val failedFiles: Int,
     val skippedFiles: Int,
 )
+
+/** Large browser selections stay out of Android's saved-state Binder transaction. */
+@Entity(tableName = "browser_draft")
+data class BrowserDraftEntity(@PrimaryKey val id: String, val payload: String, val updatedAt: Long)
+
+@Entity(tableName = "pending_cleanup")
+data class PendingCleanupEntity(@PrimaryKey val id: String, val treeUri: String, val dirSegments: List<String>, val tempName: String)

@@ -1,6 +1,6 @@
 # Stashd priorities
 
-Current candidate: **0.3.1-rc.1**. The immediate goal is dependable selected-file and folder downloads on the owner's phone, installed from GitHub Releases. [DEPLOY.md](DEPLOY.md) records completed checks and remaining acceptance work.
+Current candidate: **0.4.0-rc.1**. The immediate goal is dependable selected-file and folder downloads on the owner's phone, installed from GitHub Releases. [DEPLOY.md](DEPLOY.md) records completed checks and remaining acceptance work.
 
 ## Implemented
 
@@ -16,10 +16,10 @@ These features being implemented does not mean every device or live Google scena
 
 ## Before regular use
 
-- Finish the Web OAuth client and configure the real-Drive release.
+- Complete public OAuth verification and owner actions in [PUBLIC-LAUNCH.md](PUBLIC-LAUNCH.md); both OAuth clients already exist.
 - Run the physical-phone checks in [SETUP.md](../SETUP.md), including background execution, network loss, notification actions, access renewal and a same-key update.
 - Back up the permanent signing key and its password outside this PC.
-- Publish the verified signed candidate and its checksum from the reviewed commit.
+- Verify and publish the next candidate from the reviewed source, then complete phone acceptance before stable promotion.
 
 ## Later functionality
 

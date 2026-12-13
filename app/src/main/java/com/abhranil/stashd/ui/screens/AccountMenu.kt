@@ -45,12 +45,19 @@ class AccountViewModel @Inject constructor(
     val downloadActive: StateFlow<Boolean> = downloads.activeBatch().map { it != null }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
     val demoMode: Boolean get() = DriveMode.useFake
 
-    fun signOut(then: () -> Unit) = viewModelScope.launch { session.signOut(); then() }
+    var failure by mutableStateOf<String?>(null)
+    fun signOut(then: () -> Unit) = viewModelScope.launch {
+        try { session.signOut(); then() } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { failure = "Sign-out could not finish clearing local account data. Try again." }
+    }
 }
 
 /** Account button for the Home top bar: shows who's signed in, sign out, switch account. */
 @Composable
 fun AccountMenu(onSignedOut: (switchAccount: Boolean) -> Unit, vm: AccountViewModel = hiltViewModel()) {
+    vm.failure?.let { message -> AlertDialog(onDismissRequest = { vm.failure = null },
+        title = { Text("Sign-out needs attention") }, text = { Text(message) },
+        confirmButton = { TextButton(onClick = { vm.failure = null }) { Text("OK") } }) }
     val email by vm.email.collectAsState()
     val active by vm.downloadActive.collectAsState()
     var open by remember { mutableStateOf(false) }

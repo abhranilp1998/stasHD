@@ -47,6 +47,7 @@ data class FileJob(
     val md5State: String? = null,
     val verifiedBytes: Long? = null,
     val verifiedMd5: String? = null,
+    val refreshOnStart: Boolean = false,
 )
 
 sealed interface FileOutcome {
@@ -88,11 +89,13 @@ class FileDownloader(
         dest.checkAccess()
         val dir = dest.dir(job.dirSegments)
 
+        var initialFresh: RemoteFingerprint? = null
         var finalName = job.finalName
         var tempName = job.tempName
         if (finalName == null || tempName == null) {
+            if (job.refreshOnStart && job.skipExisting) initialFresh = RemoteFingerprint.of(fresh(job))
             val existing = dir.list()
-            if (job.skipExisting && job.expected.size != null && existing[job.plannedName] == job.expected.size) {
+            if (job.skipExisting && (initialFresh ?: job.expected).size != null && existing[job.plannedName] == (initialFresh ?: job.expected).size) {
                 return@withContext FileOutcome.SkippedExisting(job.plannedName)
             }
             finalName = NameSanitizer.dedupe(job.plannedName, existing.keys + existing.keys.mapNotNull { it.removeSuffix(TEMP_SUFFIX).takeIf { s -> s != it } })
@@ -116,10 +119,12 @@ class FileDownloader(
             }
         }
         var offset = dir.size(tempName) ?: 0L
-        if (offset > 0) {
-            val now = RemoteFingerprint.of(fresh(job))
+        if (offset > 0 || job.refreshOnStart) {
+            val now = initialFresh ?: RemoteFingerprint.of(fresh(job))
             if (now.differsFrom(expected)) {
                 dir.delete(tempName); offset = 0
+            }
+            if (now != expected) {
                 expected = now
                 listener.remoteChanged(now)
             }
@@ -132,7 +137,8 @@ class FileDownloader(
             if (free < need + spaceMarginBytes) throw StorageError.InsufficientSpace(need, free)
         }
 
-        var md5 = if (offset > 0) resumeDigest(dir, tempName, offset) else MessageDigest.getInstance("MD5")
+        var md5 = try { if (offset > 0) resumeDigest(dir, tempName, offset) else MessageDigest.getInstance("MD5") }
+        catch (e: ChecksumMismatch) { listener.progress(0); throw e }
         if (offset == 0L && job.md5State != null) listener.checkpoint(null)
 
         var restarts = 0
@@ -157,12 +163,14 @@ class FileDownloader(
         val writtenSize = dir.size(tempName)
         if ((expected.size != null && offset != expected.size) || writtenSize != offset) {
             dir.delete(tempName)
+            listener.progress(0)
             throw ChecksumMismatch("${expected.size ?: offset} bytes", "${writtenSize ?: 0} bytes on disk")
         }
         val actual = md5.digest().toHex()
         val verified = expected.md5 != null
         if (verified && !actual.equals(expected.md5, ignoreCase = true)) {
             dir.delete(tempName)
+            listener.progress(0)
             throw ChecksumMismatch(expected.md5!!, actual)
         }
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0-rc.1
+
+- Serialize transfer controls and activate retries atomically; refresh changed remote metadata and maintain independent retry budgets.
+- Migrate to Room v7, move browser drafts out of saved instance state and retain failed-cleanup metadata.
+- Recover scheduling/storage failures; stabilize provider-resolved folder names; correct notification destinations, retained bytes and result accounting.
+- Add contextual first-download guidance, a replayable guide, permission/privacy help, responsive large-text layouts and system-scaled Compose motion.
+- Open saved files/folders, repeat completed batches, report network waits and export a redacted diagnostic summary.
+- Freeze release source, allowlist published assets, archive R8 mappings and add minified/device UI CI checks.
+- Keep public launch gated on owner OAuth/domain verification and physical-phone acceptance.
+
+
 All notable changes, grouped by milestone. Dates are IST (UTC+5:30). Versions are milestone labels; from M3 `versionName` matches (`0.3.0-m3`, versionCode 3). Nothing here has been tested against real Google Drive yet (see [SETUP.md](SETUP.md)).
 
 ## [0.3.1-rc.1] – 2026-11-16

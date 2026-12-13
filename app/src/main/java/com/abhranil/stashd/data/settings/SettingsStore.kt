@@ -24,6 +24,8 @@ data class Settings(
     val skipExisting: Boolean = false,
     val parallelism: Int = 2,
     val theme: String = "dark",
+    val guideStep: Int = 0,
+    val notificationsAsked: Boolean = false,
 )
 
 /** The signed-in account as the account screen needs it (fakeable in tests). */
@@ -42,6 +44,8 @@ class SettingsStore @Inject constructor(@param:ApplicationContext private val co
         val skipExisting = booleanPreferencesKey("skipExisting")
         val parallelism = intPreferencesKey("parallelism")
         val theme = stringPreferencesKey("theme")
+        val guide = intPreferencesKey("guideStep")
+        val notificationsAsked = booleanPreferencesKey("notificationsAsked")
     }
 
     val settings: Flow<Settings> = context.dataStore.data.map { p ->
@@ -53,9 +57,13 @@ class SettingsStore @Inject constructor(@param:ApplicationContext private val co
             skipExisting = p[Keys.skipExisting] ?: false,
             parallelism = p[Keys.parallelism] ?: 2,
             theme = p[Keys.theme] ?: "dark",
+            guideStep = p[Keys.guide] ?: 0,
+            notificationsAsked = p[Keys.notificationsAsked] ?: false,
         )
     }
 
+    suspend fun setGuideStep(step: Int) = context.dataStore.edit { it[Keys.guide] = step }
+    suspend fun markNotificationsAsked() = context.dataStore.edit { it[Keys.notificationsAsked] = true }
     override suspend fun email(): String? = settings.first().accountEmail
     override val accountEmail: Flow<String?> get() = settings.map { it.accountEmail }
     override suspend fun storeAccount(email: String?) { setAccount(email) }

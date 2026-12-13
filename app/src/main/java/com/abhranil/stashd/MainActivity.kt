@@ -47,9 +47,10 @@ class MainActivity : ComponentActivity() {
     /** Route notification actions to Downloads; its resumed UI handles consent and scheduling. */
     private fun handleResume(intent: Intent?) {
         if (intent?.action != DownloadNotifier.ACTION_RESUME_IN_APP && intent?.action != DownloadNotifier.ACTION_OPEN_DOWNLOADS) return
-        val batchId = if (intent.action == DownloadNotifier.ACTION_OPEN_DOWNLOADS) 0L else intent.getLongExtra(DownloadActionReceiver.EXTRA_BATCH_ID, -1L)
+        val resume = intent.action == DownloadNotifier.ACTION_RESUME_IN_APP
+        val id = intent.getLongExtra(DownloadActionReceiver.EXTRA_BATCH_ID, 0L)
         intent.action = null
-        if (batchId < 0) return
-        requestedDownload.value = batchId
+        if (id < 0 || (resume && id == 0L)) return
+        requestedDownload.value = if (resume) id else -id
     }
 }
