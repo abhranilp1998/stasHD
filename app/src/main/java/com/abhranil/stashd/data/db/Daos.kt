@@ -85,6 +85,28 @@ class ActiveBatchExists(val batchId: Long) : IllegalStateException("A download b
 
 @Dao
 interface DownloadDao {
+    @Upsert suspend fun saveCleanup(entry: PendingCleanupEntity)
+    @Query("SELECT COUNT(*) FROM pending_cleanup") fun pendingCleanupCount(): Flow<Int>
+    @Query("SELECT * FROM pending_cleanup") suspend fun pendingCleanup(): List<PendingCleanupEntity>
+    @Query("DELETE FROM pending_cleanup WHERE id = :id") suspend fun removeCleanup(id: String)
+    @Upsert suspend fun saveDraft(draft: BrowserDraftEntity)
+    @Query("SELECT * FROM browser_draft WHERE id = :id") suspend fun draft(id: String): BrowserDraftEntity?
+    @Query("DELETE FROM browser_draft") suspend fun clearDrafts()
+    @Query("DELETE FROM browser_draft WHERE updatedAt < :before") suspend fun pruneDrafts(before: Long)
+    @Query("UPDATE file_task SET checksumAttempts = checksumAttempts + :checksum, serverAttempts = serverAttempts + :server, networkAttempts = networkAttempts + :network WHERE id = :id")
+    suspend fun countFailure(id: Long, checksum: Int, server: Int, network: Int)
+    @Query("DELETE FROM pending_cleanup WHERE id LIKE :prefix") suspend fun abandonCleanup(prefix: String)
+    @Transaction
+    suspend fun activateRetry(batchId: Long, taskId: Long? = null): Boolean {
+        if (batchOnce(batchId)?.state != BatchState.COMPLETED_WITH_ERRORS) return false
+        activeBatchId()?.let { throw ActiveBatchExists(it) }
+        val changed = if (taskId == null) requeueFailed(batchId) else requeueOneFailed(taskId)
+        if (changed == 0) return false
+        abandonCleanup("$batchId:%")
+        setBatchState(batchId, BatchState.QUEUED)
+        return true
+    }
+
     @Insert suspend fun insertBatchRow(batch: DownloadBatchEntity): Long
     @Insert suspend fun insertItems(items: List<DownloadItemEntity>)
     @Insert(onConflict = androidx.room.OnConflictStrategy.IGNORE) suspend fun insertTasks(tasks: List<FileTaskEntity>): List<Long>
@@ -95,7 +117,7 @@ interface DownloadDao {
     suspend fun pauseInterrupted(batchId: Long): Int
     @Query("UPDATE download_batch SET destTreeUri = :uri, pauseReason = 'USER', message = NULL WHERE id = :batchId AND state = 'PAUSED'")
     suspend fun updateDestination(batchId: Long, uri: String)
-    @Query("UPDATE file_task SET state = 'QUEUED', bytesDone = 0, finalName = NULL, tempName = NULL, md5State = NULL, verifiedBytes = NULL, verifiedMd5 = NULL, attempts = 0 WHERE batchId = :batchId AND state IN ('QUEUED','RUNNING')")
+    @Query("UPDATE file_task SET state = 'QUEUED', bytesDone = 0, finalName = NULL, tempName = NULL, md5State = NULL, verifiedBytes = NULL, verifiedMd5 = NULL, attempts = 0, checksumAttempts = 0, serverAttempts = 0, networkAttempts = 0 WHERE batchId = :batchId AND state IN ('QUEUED','RUNNING')")
     suspend fun resetUnfinishedForDestination(batchId: Long)
     @Transaction
     suspend fun replaceDestination(batchId: Long, uri: String) {
@@ -132,7 +154,7 @@ interface DownloadDao {
     fun historySummaries(limit: Int = 200): Flow<List<BatchSummary>>
     @Query("SELECT * FROM file_task WHERE batchId = :batchId AND state IN ('FAILED','SKIPPED') ORDER BY state, id")
     fun problems(batchId: Long): Flow<List<FileTaskEntity>>
-    @Query("UPDATE file_task SET state = 'QUEUED', attempts = 0, errorReason = NULL, errorMessage = NULL, finishedAt = NULL WHERE id = :taskId AND state = 'FAILED'")
+    @Query("UPDATE file_task SET state = 'QUEUED', attempts = 0, checksumAttempts = 0, serverAttempts = 0, networkAttempts = 0, errorReason = NULL, errorMessage = NULL, finishedAt = NULL WHERE id = :taskId AND state = 'FAILED'")
     suspend fun requeueOneFailed(taskId: Long): Int
     @Query("DELETE FROM download_batch WHERE id = :batchId AND state NOT IN ('EXPANDING','QUEUED','RUNNING','PAUSED')")
     suspend fun deleteFinishedBatch(batchId: Long): Int
@@ -141,6 +163,7 @@ interface DownloadDao {
     @Query("SELECT * FROM file_task WHERE batchId = :batchId AND state IN ('QUEUED','RUNNING') ORDER BY id")
     suspend fun runnableTasks(batchId: Long): List<FileTaskEntity>
     @Query("SELECT * FROM file_task WHERE batchId = :batchId ORDER BY id") suspend fun tasks(batchId: Long): List<FileTaskEntity>
+    @Query("SELECT * FROM file_task WHERE batchId = :batchId AND state = 'DONE' ORDER BY id") fun completed(batchId: Long): Flow<List<FileTaskEntity>>
     @Query("SELECT * FROM file_task WHERE id = :id") suspend fun task(id: Long): FileTaskEntity?
     @Query("SELECT * FROM file_task WHERE batchId = :batchId AND state = 'FAILED'") fun failed(batchId: Long): Flow<List<FileTaskEntity>>
     @Query("SELECT * FROM file_task WHERE batchId = :batchId AND tempName IS NOT NULL AND state NOT IN ('DONE','SKIPPED')")
@@ -182,11 +205,20 @@ interface DownloadDao {
     suspend fun markFailed(taskId: Long, reason: FailureReason, message: String?, now: Long)
     @Query("UPDATE file_task SET state = 'CANCELLED', tempName = NULL, bytesDone = 0, md5State = NULL WHERE batchId = :batchId AND state NOT IN ('DONE','SKIPPED','FAILED')")
     suspend fun cancelOpenTasks(batchId: Long)
-    @Query("UPDATE file_task SET state = 'QUEUED', attempts = 0, errorReason = NULL, errorMessage = NULL, finishedAt = NULL WHERE batchId = :batchId AND state = 'FAILED'")
+    @Query("UPDATE file_task SET state = 'QUEUED', attempts = 0, checksumAttempts = 0, serverAttempts = 0, networkAttempts = 0, errorReason = NULL, errorMessage = NULL, finishedAt = NULL WHERE batchId = :batchId AND state = 'FAILED'")
     suspend fun requeueFailed(batchId: Long): Int
 
     @Query("UPDATE download_batch SET state = :state, pauseReason = :reason, message = :message WHERE id = :batchId")
     suspend fun setBatchState(batchId: Long, state: BatchState, reason: PauseReason? = null, message: String? = null)
+    /** Competing runner/user transitions cannot undo an acknowledged stop or resurrect a finished batch. */
+    @Query("UPDATE download_batch SET state = :state, pauseReason = :reason, message = :message WHERE id = :batchId AND state IN ('EXPANDING','QUEUED','RUNNING')")
+    suspend fun setRunnerState(batchId: Long, state: BatchState, reason: PauseReason? = null, message: String? = null): Int
+    @Query("UPDATE download_batch SET state = :state, pauseReason = NULL, message = :message, finishedAt = :at WHERE id = :batchId AND state IN ('EXPANDING','QUEUED','RUNNING')")
+    suspend fun finishRunnerBatch(batchId: Long, state: BatchState, message: String?, at: Long): Int
+    @Query("UPDATE download_batch SET state = 'QUEUED' WHERE id = :batchId AND state = 'RUNNING'")
+    suspend fun requeueInterruptedBatch(batchId: Long): Int
+    @Query("UPDATE download_batch SET state = 'CANCELLED', pauseReason = NULL, message = NULL, finishedAt = :at WHERE id = :batchId AND state IN ('EXPANDING','QUEUED','RUNNING','PAUSED')")
+    suspend fun cancelActiveBatch(batchId: Long, at: Long): Int
     @Query("UPDATE download_batch SET state = :state, pauseReason = NULL, message = :message, finishedAt = :at WHERE id = :batchId")
     suspend fun finishBatch(batchId: Long, state: BatchState, message: String?, at: Long)
     @Query("UPDATE download_batch SET startedAt = COALESCE(startedAt, :now) WHERE id = :batchId") suspend fun markStarted(batchId: Long, now: Long)
@@ -196,6 +228,8 @@ interface DownloadDao {
     /** Expansion result lands atomically: tasks inserted and batch moved EXPANDING -> QUEUED. */
     @Transaction
     suspend fun savePlan(batchId: Long, tasks: List<FileTaskEntity>, bytes: Long, files: Int, skipped: Int, dups: Int) {
+        // Resume can re-expand an empty plan from QUEUED, but never overwrite a user stop.
+        if (batchOnce(batchId)?.state !in listOf(BatchState.EXPANDING, BatchState.QUEUED)) return
         insertTasks(tasks)
         setPlanTotals(batchId, bytes, files, skipped, dups)
         setBatchState(batchId, BatchState.QUEUED)

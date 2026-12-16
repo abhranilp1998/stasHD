@@ -52,7 +52,7 @@ class SelectionExpander(private val drive: DriveRepository) {
     suspend fun expand(
         picks: List<PickedItem>,
         keepStructure: Boolean,
-        onProgress: (foldersScanned: Int, filesFound: Int) -> Unit = { _, _ -> },
+        onProgress: suspend (foldersScanned: Int, filesFound: Int) -> Unit = { _, _ -> },
     ): ExpansionResult {
         val candidates = ArrayList<Candidate>()
         val skipped = ArrayList<SkippedFile>()

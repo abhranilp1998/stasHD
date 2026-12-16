@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import androidx.core.net.toUri
 import androidx.core.app.NotificationCompat
 import com.abhranil.stashd.MainActivity
 import com.abhranil.stashd.R
@@ -42,7 +43,7 @@ class DownloadNotifier @Inject constructor(@param:ApplicationContext private val
                 s.etaSeconds?.let { append(" · ").append(formatEta(it)).append(" left") }
             }
         }
-        return builder()
+        return builder(s.batchId)
             .setContentTitle(headline)
             .setContentText(s.currentFile ?: detail)
             .setSubText(if (s.expanding) null else "${s.filesDone}/${s.totalFiles} files")
@@ -69,32 +70,32 @@ class DownloadNotifier @Inject constructor(@param:ApplicationContext private val
         }
         post(
             RESULT_ID,
-            builder().setContentTitle(title).setContentText(why).setSubText(message?.take(80))
+            builder(batchId).setContentTitle(title).setContentText(why).setSubText(message?.take(80))
                 .addAction(0, context.getString(R.string.action_resume), resumeInApp(batchId))
                 .addAction(0, context.getString(R.string.action_cancel), action(DownloadActionReceiver.ACTION_CANCEL, batchId))
                 .build(),
         )
     }
 
-    fun finished(title: String, state: BatchState, files: Int, failed: Int) {
+    fun finished(batchId: Long, title: String, state: BatchState, files: Int, failed: Int, skipped: Int = 0) {
         val text = when (state) {
-            BatchState.COMPLETED -> "Done · $files files"
-            BatchState.COMPLETED_WITH_ERRORS -> "Done · $failed of $files files failed"
+            BatchState.COMPLETED -> "Saved $files files · $skipped skipped"
+            BatchState.COMPLETED_WITH_ERRORS -> "Saved $files · $failed failed · $skipped skipped"
             BatchState.FAILED -> "Couldn't start the download"
             else -> state.name.lowercase()
         }
-        post(RESULT_ID, builder().setContentTitle(title).setContentText(text).setAutoCancel(true).build())
+        post(RESULT_ID, builder(batchId).setContentTitle(title).setContentText(text).setAutoCancel(true).build())
     }
 
     fun clearResult() = nm.cancel(RESULT_ID)
 
-    private fun builder() = NotificationCompat.Builder(context, CHANNEL_ID)
-        .setSmallIcon(R.drawable.ic_stat_download)
+    private fun builder(batchId: Long) = NotificationCompat.Builder(context, CHANNEL_ID)
+        .setSmallIcon(R.drawable.ic_stashd_mark)
         .setOnlyAlertOnce(true)
         .setSilent(true)
         .setContentIntent(
             PendingIntent.getActivity(
-                context, 0, Intent(context, MainActivity::class.java).setAction(ACTION_OPEN_DOWNLOADS)
+                context, batchId.toInt(), Intent(context, MainActivity::class.java).setAction(ACTION_OPEN_DOWNLOADS).setData("stashd://batch/$batchId".toUri()).putExtra(DownloadActionReceiver.EXTRA_BATCH_ID, batchId)
                     .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             ),

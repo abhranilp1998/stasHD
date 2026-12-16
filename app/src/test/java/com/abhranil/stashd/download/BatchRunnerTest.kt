@@ -110,6 +110,73 @@ class BatchRunnerTest {
 
     private fun file(vararg path: String) = File(root, path.joinToString("/"))
 
+    @Test fun resumeWaitsUntilPauseHasStoppedAndUnscheduledTheOldRunner() = runTest {
+        val events = mutableListOf<String>()
+        val controlled = object : DownloadScheduler {
+            override suspend fun schedule(batch: DownloadBatchEntity) { events += "schedule" }
+            override fun unschedule(batchId: Long) { events += "unschedule" }
+        }
+        val ctl = DownloadController(dao, controlled, registry, destinations) { 1_000L }
+        val id = createWholeRoot()
+        val ready = CompletableDeferred<Unit>()
+        val stopping = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val run = async(Dispatchers.Default) {
+            registry.run(id) {
+                try { ready.complete(Unit); kotlinx.coroutines.awaitCancellation() }
+                finally { kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { stopping.complete(Unit); release.await() } }
+            }
+        }
+        ready.await()
+        val pause = async { ctl.pause(id) }
+        stopping.await()
+        val resume = async { ctl.resume(id) }
+        kotlinx.coroutines.yield()
+        assertFalse(resume.isCompleted)
+        release.complete(Unit)
+        pause.await(); resume.await(); run.join()
+        assertEquals(listOf("unschedule", "schedule"), events)
+        assertEquals(BatchState.QUEUED, dao.batchOnce(id)!!.state)
+    }
+
+    @Test fun simultaneousHistoryRetriesCannotActivateTwoBatches() = runTest {
+        val first = createWholeRoot()
+        runner().run(first)
+        val second = createWholeRoot()
+        runner().run(second)
+        for (id in listOf(first, second)) {
+            val task = dao.tasks(id).first { it.state == TaskState.DONE }
+            dao.markFailed(task.id, FailureReason.OTHER, "retry fixture", 2_000)
+            dao.finishBatch(id, BatchState.COMPLETED_WITH_ERRORS, null, 2_000)
+        }
+        val results = listOf(first, second).map { id -> async { runCatching { controller.retryFailed(id) } } }.map { it.await() }
+        assertEquals(1, results.count { it.isSuccess })
+        assertEquals(1, dao.history().first().count { it.state.isActive })
+    }
+
+    @Test fun failedPartialCleanupRetainsTheRecordAndBacklogUntilItCanBeRetried() = runTest {
+        val id = createWholeRoot()
+        runner().run(id)
+        val task = dao.tasks(id).first { it.state == TaskState.DONE }
+        dao.claimNames(task.id, "partial.bin", "partial.bin.stashdpart")
+        dao.markFailed(task.id, FailureReason.OTHER, "fixture", 2_000)
+        dao.finishBatch(id, BatchState.COMPLETED_WITH_ERRORS, null, 2_000)
+        val failing = DestinationFactory {
+            object : com.abhranil.stashd.download.storage.Destination by destinations.open(it) {
+                override fun dir(segments: List<String>) = object : com.abhranil.stashd.download.storage.DestDir by destinations.open(it).dir(segments) {
+                    override fun delete(name: String) { throw IOException("provider refused deletion") }
+                }
+            }
+        }
+        val ctl = DownloadController(dao, scheduler, registry, failing)
+        assertTrue(runCatching { ctl.forget(id) }.isFailure)
+        assertTrue(dao.batchOnce(id) != null)
+        assertEquals(1, dao.pendingCleanup().size)
+        assertEquals(0, controller.cleanupPending())
+        controller.forget(id)
+        assertNull(dao.batchOnce(id))
+    }
+
     @Test fun interruptedBatchBecomesResumableWithoutLosingItsPartial() = runTest {
         val id = createWholeRoot()
         dao.insertTasks(listOf(FileTaskEntity(batchId = id, sourceKey = "R", fileId = "a1", resourceKey = null,
@@ -274,7 +341,12 @@ class BatchRunnerTest {
         val paused = CompletableDeferred<Unit>()
         val run = async {
             registry.run(id) {
-                runner().run(id) { p -> if (p.bytesDone > 200_000 && !paused.isCompleted) paused.complete(Unit) }
+                runner().run(id) { p ->
+                    if (p.bytesDone > 200_000 && !paused.isCompleted) {
+                        paused.complete(Unit)
+                        kotlinx.coroutines.awaitCancellation()
+                    }
+                }
             }
         }
         paused.await()
@@ -296,12 +368,57 @@ class BatchRunnerTest {
         assertArrayEquals(a1, file("1989 TV", "Disc 1", "01 Welcome.flac").readBytes())
     }
 
+    @Test fun pausingDuringResumeMetadataKeepsThePreviouslySavedBytes() = runTest {
+        val id = createWholeRoot()
+        val partialReady = CompletableDeferred<Unit>()
+        val first = async {
+            registry.run(id) {
+                runner().run(id) { p ->
+                    if (p.bytesDone > 200_000 && !partialReady.isCompleted) {
+                        partialReady.complete(Unit)
+                        kotlinx.coroutines.awaitCancellation()
+                    }
+                }
+            }
+        }
+        partialReady.await()
+        controller.pause(id)
+        try { first.await() } catch (_: CancellationException) {}
+        val before = dao.tasksWithPartials(id).single()
+        val metadataStarted = CompletableDeferred<Unit>()
+        val heldDrive = object : com.abhranil.stashd.data.drive.DriveRepository by drive {
+            override suspend fun fileMetadata(fileId: String, resourceKey: String?): com.abhranil.stashd.data.drive.DriveItem {
+                metadataStarted.complete(Unit)
+                kotlinx.coroutines.awaitCancellation()
+            }
+        }
+        val heldRunner = BatchRunner(dao, heldDrive, destinations, FileDownloader(heldDrive, Dispatchers.Unconfined, 0))
+        controller.resume(id)
+        val resumed = async { registry.run(id) { heldRunner.run(id) } }
+        metadataStarted.await()
+        controller.pause(id)
+        try { resumed.await() } catch (_: CancellationException) {}
+
+        assertTrue(before.bytesDone > 0)
+        assertEquals(before.bytesDone, dao.task(before.id)!!.bytesDone)
+        assertEquals(before.bytesDone, file("1989 TV", "Disc 1", before.tempName!!).length())
+        assertEquals(BatchState.PAUSED, dao.batchOnce(id)!!.state)
+        controller.resume(id)
+        assertEquals(RunResult.Finished(BatchState.COMPLETED), runner().run(id))
+        assertArrayEquals(a1, file("1989 TV", "Disc 1", "01 Welcome.flac").readBytes())
+    }
+
     @Test fun cancelDeletesPartialsButKeepsFinishedFiles() = runTest {
         val id = createWholeRoot()
         val inSecond = CompletableDeferred<Unit>()
         val run = async {
             registry.run(id) {
-                runner().run(id) { p -> if (p.filesDone == 1 && p.bytesDone > a1.size + 100_000 && !inSecond.isCompleted) inSecond.complete(Unit) }
+                runner().run(id) { p ->
+                    if (p.filesDone == 1 && p.bytesDone > a1.size + 100_000 && !inSecond.isCompleted) {
+                        inSecond.complete(Unit)
+                        kotlinx.coroutines.awaitCancellation()
+                    }
+                }
             }
         }
         inSecond.await()
@@ -314,6 +431,69 @@ class BatchRunnerTest {
         val tasks = dao.tasks(id)
         assertEquals(TaskState.DONE, tasks.single { it.fileId == "a1" }.state)
         assertTrue(tasks.filter { it.fileId != "a1" && it.fileId != "doc" }.all { it.state == TaskState.CANCELLED && it.tempName == null })
+    }
+
+    @Test fun completionCannotOverwriteAnAcknowledgedPause() = runTest {
+        val id = createWholeRoot()
+        val result = runner().run(id) { p ->
+            if (p.filesDone == 3) controller.pause(id)
+        }
+        assertEquals(RunResult.Paused(PauseReason.USER), result)
+        assertEquals(BatchState.PAUSED, dao.batchOnce(id)!!.state)
+        assertNull(dao.batchOnce(id)!!.finishedAt)
+        assertEquals(3, dao.tasks(id).count { it.state == TaskState.DONE })
+        controller.resume(id)
+        assertEquals(RunResult.Finished(BatchState.COMPLETED), runner().run(id))
+        assertEquals(3, drive.opens.size) // completed files were not fetched again
+    }
+
+    @Test fun completionCannotOverwriteAnAcknowledgedCancel() = runTest {
+        val id = createWholeRoot()
+        val result = runner().run(id) { p ->
+            if (p.filesDone == 3) controller.cancel(id)
+        }
+        assertEquals(RunResult.NotRunnable, result)
+        assertEquals(BatchState.CANCELLED, dao.batchOnce(id)!!.state)
+        assertEquals(3, dao.tasks(id).count { it.state == TaskState.DONE })
+        assertArrayEquals(a1, file("1989 TV", "Disc 1", "01 Welcome.flac").readBytes())
+    }
+
+    @Test fun anExpansionPlanCannotResurrectAPausedBatch() = runTest {
+        val id = createWholeRoot()
+        val result = runner().run(id) { p ->
+            if (p.phase == BatchProgress.Phase.EXPANDING && p.foldersScanned == 1) controller.pause(id)
+        }
+        assertEquals(RunResult.Paused(PauseReason.USER), result)
+        assertEquals(BatchState.PAUSED, dao.batchOnce(id)!!.state)
+        assertTrue(dao.tasks(id).isEmpty())
+        assertTrue(drive.opens.isEmpty())
+        controller.resume(id)
+        assertEquals(RunResult.Finished(BatchState.COMPLETED), runner().run(id))
+    }
+
+    @Test fun anExpansionFailureCannotOverwriteACancel() = runTest {
+        val id = createWholeRoot()
+        val result = runner().run(id) { p ->
+            if (p.phase == BatchProgress.Phase.EXPANDING && p.foldersScanned == 1) {
+                controller.cancel(id)
+                throw DriveError.NotFound("removed folder")
+            }
+        }
+        assertEquals(RunResult.NotRunnable, result)
+        assertEquals(BatchState.CANCELLED, dao.batchOnce(id)!!.state)
+        assertTrue(dao.tasks(id).isEmpty())
+        assertTrue(drive.opens.isEmpty())
+    }
+
+    @Test fun pauseAndCancelCannotChangeAnAlreadyCompletedBatch() = runTest {
+        val id = createWholeRoot()
+        assertEquals(RunResult.Finished(BatchState.COMPLETED), runner().run(id))
+        controller.pause(id)
+        controller.cancel(id)
+        assertEquals(BatchState.COMPLETED, dao.batchOnce(id)!!.state)
+        assertEquals(0, dao.setRunnerState(id, BatchState.PAUSED, PauseReason.USER))
+        assertEquals(0, dao.cancelActiveBatch(id, 2_000))
+        assertEquals(3, dao.tasks(id).count { it.state == TaskState.DONE })
     }
 
     @Test fun serverErrorsRetryWithBackoffAndHonourRetryAfter() = runTest {
@@ -496,10 +676,12 @@ class BatchRunnerTest {
         assertEquals(dao.items(id).map { it.nodeId }, dao.items(again).map { it.nodeId })
         assertEquals(RunResult.Finished(BatchState.COMPLETED), runner().run(again))
         assertArrayEquals(a1, file("1989 TV", "Disc 1", "01 Welcome.flac").readBytes())
-        assertNull(controller.restart(again)) // only for cancelled/failed batches
+        val completedAgain = controller.restart(again)!!
+        assertEquals(RunResult.Finished(BatchState.COMPLETED), runner().run(completedAgain))
+        assertTrue(dao.tasks(completedAgain).all { it.state == TaskState.SKIPPED })
 
         controller.forget(id)
         assertNull(dao.batchOnce(id))
-        assertEquals(listOf(again), dao.historySummaries().first().map { it.batch.id })
+        assertEquals(listOf(completedAgain, again), dao.historySummaries().first().map { it.batch.id })
     }
 }

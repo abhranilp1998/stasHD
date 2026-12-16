@@ -115,6 +115,25 @@ class FileDownloaderTest {
         assertArrayEquals(content, File(root, "Album/01 Song.flac").readBytes())
     }
 
+    @Test fun changedBeforeFirstByteRefreshesExpectations() = runTest {
+        val changed = content.reversedArray()
+        val hash = MessageDigest.getInstance("MD5").digest(changed).toHex()
+        server.enqueue(meta(md5 = hash, modified = "2026-12-14T00:00:00Z"))
+        server.enqueue(MockResponse().setBody(Buffer().write(changed)))
+        val rec = Recorder()
+        downloader.download(job().copy(refreshOnStart = true), dest, rec)
+        assertEquals(hash, rec.changed?.md5)
+        assertArrayEquals(changed, File(root, "Album/01 Song.flac").readBytes())
+    }
+
+    @Test fun discardedChecksumBytesAreNotReportedAsRetained() = runTest {
+        server.enqueue(MockResponse().setBody(Buffer().write(content.reversedArray())))
+        val rec = Recorder()
+        try { downloader.download(job(), dest, rec); fail("checksum mismatch expected") } catch (_: ChecksumMismatch) { }
+        assertEquals(0L, rec.last)
+        assertFalse(File(root, "Album/01 Song.flac.stashdpart").exists())
+    }
+
     @Test fun remoteChangedSinceStartRestartsFromZero() = runTest {
         partial(100_000)
         val newContent = content.reversedArray()

@@ -118,6 +118,7 @@ class BrowserViewModel @Inject constructor(
     private val authorizer: DriveAuthorizer,
     private val settingsStore: SettingsStore?,
     private val controller: DownloadController? = null,
+    private val drafts: com.abhranil.stashd.data.db.DownloadDao? = null,
 ) : ViewModel() {
 
     private val root = Crumb(
@@ -147,13 +148,26 @@ class BrowserViewModel @Inject constructor(
     private var loadGeneration = 0
 
     init {
-        // Path + picks survive process death (Android may kill Stashd while it's in the background).
         viewModelScope.launch {
+            val draftId = handle.get<String>("browser.draft.id") ?: java.util.UUID.randomUUID().toString().also {
+                handle["browser.draft.id"] = it
+            }
+            drafts?.draft(draftId)?.let { draft ->
+                BrowserSavedState.decode(draft.payload, root.id)?.let { (stack, selected) ->
+                    _state.value = BrowserUiState(stack = stack, selected = selected)
+                }
+            }
+            if (drafts != null) handle.remove<String>(BrowserSavedState.KEY)
+            load(_state.value.current)
             _state.map { it.stack to it.selected }.distinctUntilChanged().collect { (stack, sel) ->
-                handle[BrowserSavedState.KEY] = BrowserSavedState.encode(stack, sel)
+                if (drafts == null) handle[BrowserSavedState.KEY] = BrowserSavedState.encode(stack, sel)
+                else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    drafts.saveDraft(com.abhranil.stashd.data.db.BrowserDraftEntity(draftId,
+                        BrowserSavedState.encode(stack, sel), System.currentTimeMillis()))
+                    drafts.pruneDrafts(System.currentTimeMillis() - 30L * 24 * 60 * 60 * 1000)
+                }
             }
         }
-        load(_state.value.current)
     }
 
     fun open(item: DriveItem) {
@@ -304,7 +318,7 @@ class BrowserViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: NeedsConsentException) {
-                setContent(crumb, FolderContent.Error("Stashd needs your OK to read Drive (it expires every 7 days while the app is in testing).", true, e.pendingIntent))
+                setContent(crumb, FolderContent.Error("Google needs your permission to read this folder again. Your Drive originals stay unchanged.", true, e.pendingIntent))
             } catch (e: Exception) {
                 if (refresh && _state.value.content is FolderContent.Loaded) {
                     // Keep the listing on screen; just say the refresh didn't work.
@@ -356,12 +370,18 @@ class BrowserViewModel @Inject constructor(
                 _startError.value = null
                 clearSelection()
                 onStarted()
+            } catch (e: CancellationException) { throw e
             } catch (e: ActiveBatchExists) {
                 _startError.value = "Another download is still active. Finish or cancel it on the Downloads screen first."
+            } catch (_: Exception) {
+                _startError.value = "Could not start the download. Check folder access and try again."
             }
         }
     }
 
+    fun markNotificationsAsked() = viewModelScope.launch { settingsStore?.markNotificationsAsked() }
+    fun dismissGuide() = viewModelScope.launch { settingsStore?.setGuideStep(6) }
+    fun reportStartError(message: String) { _startError.value = message }
     fun clearStartError() { _startError.value = null }
 
     companion object {

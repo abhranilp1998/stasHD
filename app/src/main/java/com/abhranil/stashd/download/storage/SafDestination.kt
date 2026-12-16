@@ -18,6 +18,7 @@ import java.io.OutputStream
 class SafDestination(private val context: Context, private val treeUri: Uri) : Destination {
     private val resolver get() = context.contentResolver
     private val dirs = HashMap<List<String>, Dir>()
+    private val mappings = context.getSharedPreferences("destination_paths", Context.MODE_PRIVATE)
 
     override fun checkAccess() {
         val granted = resolver.persistedUriPermissions.any { it.uri == treeUri && it.isWritePermission }
@@ -35,14 +36,25 @@ class SafDestination(private val context: Context, private val treeUri: Uri) : D
         }
     }.getOrNull()
 
+    @Suppress("UseKtx") // Checked commit result is required; KTX edit returns Unit.
     override fun dir(segments: List<String>): DestDir = guard {
         dirs.getOrPut(segments) {
             var cur = DocumentFile.fromTreeUri(context, treeUri) ?: throw StorageError.AccessRevoked("folder missing")
-            for (raw in segments) {
-                val name = NameSanitizer.sanitize(raw)
-                cur = cur.findFile(name)?.takeIf { it.isDirectory }
-                    ?: cur.createDirectory(name)
-                    ?: throw StorageError.AccessRevoked("can't create folder $name")
+            for ((index, raw) in segments.withIndex()) {
+                val key = treeUri.toString() + "|" + org.json.JSONArray(segments.take(index + 1)).toString()
+                val stored = mappings.getString(key, null)
+                val name = stored ?: NameSanitizer.sanitize(raw)
+                val existing = cur.findFile(name)
+                if (stored != null && existing != null && !existing.isDirectory)
+                    throw StorageError.AccessRevoked("A file replaced the folder $name. Choose another destination.")
+                val chosen = existing?.takeIf { it.isDirectory } ?: run {
+                    val used = cur.listFiles().mapNotNull { it.name }.toSet()
+                    val unique = NameSanitizer.dedupe(name, used)
+                    cur.createDirectory(unique) ?: throw StorageError.AccessRevoked("can't create folder $unique")
+                }
+                val actual = chosen.name ?: throw StorageError.AccessRevoked("provider did not name the folder")
+                if (!mappings.edit().putString(key, actual).commit()) throw IOException("Could not remember destination path")
+                cur = chosen
             }
             Dir(cur)
         }
@@ -73,7 +85,11 @@ class SafDestination(private val context: Context, private val treeUri: Uri) : D
         }
 
         override fun delete(name: String) {
-            guard { entries().remove(name)?.delete() }
+            guard {
+                val file = entries()[name] ?: return@guard
+                if (!file.delete()) throw IOException("Could not remove unfinished file $name")
+                entries().remove(name)
+            }
         }
 
         override fun rename(from: String, to: String): String = guard {

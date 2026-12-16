@@ -100,7 +100,7 @@ class WorkManagerScheduler @Inject constructor(private val workManager: WorkMana
     suspend fun isScheduled(batchId: Long): Boolean = withContext(Dispatchers.IO) {
         workManager.getWorkInfosForUniqueWork(DownloadWorker.uniqueName(batchId)).get().any { !it.state.isFinished }
     }
-    fun schedule(batch: DownloadBatchEntity) {
+    suspend fun schedule(batch: DownloadBatchEntity) {
         val request = OneTimeWorkRequestBuilder<DownloadWorker>()
             .setInputData(workDataOf(DownloadWorker.KEY_BATCH_ID to batch.id))
             .setConstraints(
@@ -112,7 +112,7 @@ class WorkManagerScheduler @Inject constructor(private val workManager: WorkMana
             .addTag(TAG)
             .build()
         // REPLACE: schedule is only called on create/resume/retry, when no run should be alive.
-        workManager.enqueueUniqueWork(DownloadWorker.uniqueName(batch.id), ExistingWorkPolicy.REPLACE, request)
+        withContext(Dispatchers.IO) { workManager.enqueueUniqueWork(DownloadWorker.uniqueName(batch.id), ExistingWorkPolicy.REPLACE, request).result.get() }
     }
 
     fun unschedule(batchId: Long) {

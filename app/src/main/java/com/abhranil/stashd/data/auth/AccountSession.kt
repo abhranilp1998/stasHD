@@ -35,7 +35,8 @@ class AccountSession @Inject constructor(
         downloads.activeBatchId()?.let { controller.pause(it, PauseReason.AUTH) }
         authorizer.forget()
         credentials.clearCredentialState()
+        cache.clearDriveCache()
+        downloads.clearDrafts()
         prefs.storeAccount(null)
-        runCatching { cache.clearDriveCache() }
     }
 }

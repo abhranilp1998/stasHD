@@ -9,6 +9,9 @@ $projectDirectory = Split-Path $PSScriptRoot -Parent
 Push-Location $projectDirectory
 $previousClientId = $env:STASHD_WEB_CLIENT_ID
 try {
+    $sourceCommit = git rev-parse HEAD
+    $sourceState = git status --porcelain
+    $sourceDiff = git diff HEAD --binary
     Enable-StashdSigning $SigningDirectory
     $savedClientId = Join-Path $env:USERPROFILE '.stashd\oauth-web-client-id.txt'
     if (!$Demo -and !$env:STASHD_WEB_CLIENT_ID -and (Test-Path -LiteralPath $savedClientId)) {
@@ -40,6 +43,9 @@ try {
     $packageName = if ($Demo) { 'com.abhranil.stashd.demo' } else { 'com.abhranil.stashd' }
     if ($badging[0] -notmatch "name='$([regex]::Escape($packageName))'") { throw 'Unexpected APK package name.' }
 
+    if ((git rev-parse HEAD) -ne $sourceCommit -or (git status --porcelain | Out-String) -ne ($sourceState | Out-String) -or (git diff HEAD --binary | Out-String) -ne ($sourceDiff | Out-String)) {
+        throw 'Source changed during build. Build again from the reviewed commit.'
+    }
     $version = (Get-StashdVersion) + $(if ($Demo) { '-demo' } else { '' })
     $output = Join-Path $projectDirectory "output\releases\v$version"
     New-Item -ItemType Directory -Path $output -Force | Out-Null
@@ -49,10 +55,20 @@ try {
     $apkHash = (Get-FileHash -LiteralPath (Join-Path $output $assetName) -Algorithm SHA256).Hash.ToLowerInvariant()
     "$apkHash  $assetName" | Set-Content -LiteralPath (Join-Path $output 'SHA256SUMS.txt') -Encoding utf8NoBOM
     [ordered]@{
-        version = $version; packageName = $packageName; commit = (git rev-parse HEAD)
+        version = $version; packageName = $packageName; commit = $sourceCommit
         certificateSha256 = $actualDigest; apkSha256 = $apkHash
         unitTestsAndLintRequested = !$SkipChecks; demo = [bool]$Demo
         sourceDirty = [bool](git status --porcelain)
     } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output 'build-info.json') -Encoding utf8NoBOM
+    $mapping = Join-Path $projectDirectory "app\build\outputs\mapping\$variant\mapping.txt"
+    if (!(Test-Path -LiteralPath $mapping)) { throw 'Release R8 mapping is missing.' }
+    Copy-Item -LiteralPath $mapping -Destination (Join-Path $output 'R8-mapping.txt')
+    foreach ($guide in @('USER-GUIDE.md', 'PHONE-TEST-CHECKLIST.md')) {
+        Copy-Item -LiteralPath (Join-Path $projectDirectory "docs\$guide") -Destination (Join-Path $output $guide)
+    }
+    @($assetName, 'release-certificate.pem', 'build-info.json', 'R8-mapping.txt', 'USER-GUIDE.md', 'PHONE-TEST-CHECKLIST.md') | ForEach-Object {
+        $digest = (Get-FileHash -LiteralPath (Join-Path $output $_) -Algorithm SHA256).Hash.ToLowerInvariant()
+        "$digest  $_"
+    } | Set-Content -LiteralPath (Join-Path $output 'SHA256SUMS.txt') -Encoding utf8NoBOM
     Write-Output "Verified release package: $output"
 } finally { Disable-StashdSigning; $env:STASHD_WEB_CLIENT_ID = $previousClientId; Pop-Location }

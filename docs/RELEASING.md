@@ -47,7 +47,7 @@ pwsh -File scripts/Build-Release.ps1 -Demo # signed sample-data APK
 pwsh -File scripts/Build-Release.ps1       # signed real-Drive APK; needs OAuth ID
 ```
 
-The script runs unit tests and lint, builds with R8/resource shrinking, verifies the APK signature against the committed public certificate, checks 16 KB ZIP and native ELF alignment, and verifies the package name. It writes the APK, SHA256SUMS.txt, public certificate and build-info.json under `output/releases/`. `-SkipChecks` is for local iteration; publishing always runs the checks. Python 3 is required for the native-library check.
+The script runs unit tests and lint, builds with R8/resource shrinking, verifies the APK signature against the committed public certificate, checks 16 KB ZIP and native ELF alignment, and verifies the package name. It writes the APK, SHA256SUMS.txt, public certificate, build-info.json, R8-mapping.txt, USER-GUIDE.md and PHONE-TEST-CHECKLIST.md under `output/releases/`. `-SkipChecks` is for local iteration; publishing always runs the checks. Python 3 is required for the native-library check.
 
 CI independently runs tests, lint and a debug build on Linux. CI artifacts are reports, not installable release downloads.
 
@@ -71,3 +71,6 @@ Download the APK from the release page on the phone. If Android asks, allow inst
 An existing debug APK normally has a different key from the permanent release. Do not uninstall a build containing important state without exporting or otherwise recording what you need; files in the chosen shared destination remain separate from app data. Demo and real releases use different package IDs and do not replace each other.
 
 For USB testing, `adb install -r path/to/Stashd.apk` updates a same-key installation. Developer-verification install paths depend on Android version, region and distribution; [Android's current guidance](https://developer.android.com/developer-verification/guides) covers limited distribution, advanced sideloading and ADB. Do not infer that every non-Play install is exempt.
+
+
+Public rollout gates, owner steps and physical-device acceptance are maintained in [PUBLIC-LAUNCH.md](PUBLIC-LAUNCH.md). CI uses a disposable key for its minified sample checks; it cannot produce a permanent-key update. The publisher requires successful checks on the reviewed remote commit and uploads only the seven allowlisted artifacts, including the handbook and phone checklist.

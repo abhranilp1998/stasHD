@@ -102,7 +102,10 @@ class HistoryViewModel @Inject constructor(
         controller.retryFile(taskId); task.batchId
     }
     fun downloadAgain(batchId: Long, onStarted: (Long) -> Unit) = act(onStarted) { controller.restart(batchId) }
-    fun forget(batchId: Long) = viewModelScope.launch { controller.forget(batchId) }
+    fun forget(batchId: Long) = viewModelScope.launch {
+        try { controller.forget(batchId) } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { _message.value = e.message ?: "Could not remove this record." }
+    }
 }
 
 /** Screen 7 · History: every batch with its outcome; failed files can be retried one by one or all at once. */
@@ -147,6 +150,12 @@ fun HistoryScreen(onBack: () -> Unit, onOpenDownloads: (Long) -> Unit = {}, vm: 
 @Composable
 private fun BatchCard(s: BatchSummary, vm: HistoryViewModel, onOpenDownloads: (Long) -> Unit) {
     val b = s.batch
+    var confirmRemoval by remember { mutableStateOf(false) }
+    if (confirmRemoval) androidx.compose.material3.AlertDialog(onDismissRequest = { confirmRemoval = false },
+        title = { Text("Remove this download?") },
+        text = { Text("Unfinished partial files and this history record will be removed. Completed files stay. Failed cleanup keeps the record so you can try again.") },
+        confirmButton = { TextButton(onClick = { confirmRemoval = false; vm.forget(b.id) }) { Text("Remove") } },
+        dismissButton = { TextButton(onClick = { confirmRemoval = false }) { Text("Keep") } })
     var expanded by rememberSaveable(b.id) { mutableStateOf(false) }
     val hasProblems = s.failedFiles + s.skippedTasks > 0
     Column(
@@ -173,13 +182,13 @@ private fun BatchCard(s: BatchSummary, vm: HistoryViewModel, onOpenDownloads: (L
                     onClick = { vm.retryFailed(b.id, onOpenDownloads) },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
                 ) { Icon(Icons.Rounded.Refresh, null); Spacer(Modifier.width(6.dp)); Text("Retry ${s.failedFiles} failed") }
-                BatchState.CANCELLED, BatchState.FAILED -> OutlinedButton(onClick = { vm.downloadAgain(b.id, onOpenDownloads) }) {
+                BatchState.COMPLETED, BatchState.CANCELLED, BatchState.FAILED -> OutlinedButton(onClick = { vm.downloadAgain(b.id, onOpenDownloads) }) {
                     Icon(Icons.Rounded.Refresh, null); Spacer(Modifier.width(6.dp)); Text("Download again")
                 }
                 else -> if (b.state.isActive) OutlinedButton(onClick = { onOpenDownloads(b.id) }) { Text("Open Downloads") }
             }
             Spacer(Modifier.weight(1f))
-            if (!b.state.isActive) TextButton(onClick = { vm.forget(b.id) }) { Text("Remove") }
+            if (!b.state.isActive) TextButton(onClick = { confirmRemoval = true }) { Text("Remove") }
         }
 
         if (expanded) {
@@ -250,13 +259,13 @@ internal fun reasonText(t: FileTaskEntity): String {
         FailureReason.CANNOT_DOWNLOAD -> "The owner turned off downloads (or Drive flagged the file)"
         FailureReason.GOOGLE_DOC -> "Google Docs/Sheets/Slides need export (not supported yet)"
         FailureReason.AUTH -> "Drive access was lost; sign in again"
-        FailureReason.CHECKSUM -> "Checksum didn't match twice, so the file was discarded"
-        FailureReason.RETRIES_EXHAUSTED -> "Drive kept failing (rate limit or server errors)"
+        FailureReason.CHECKSUM -> "File verification failed. Retry downloads a fresh copy"
+        FailureReason.RETRIES_EXHAUSTED -> "Connection or Drive requests kept failing. Try again later"
         FailureReason.FORBIDDEN -> "Access denied"
         FailureReason.EXISTS -> "Already on the phone (skipped)"
         FailureReason.OTHER, null -> "Something went wrong"
     }
-    val progress = if (t.state == TaskState.FAILED && t.bytesDone > 0 && (t.size ?: 0) > 0)
+    val progress = if (t.errorReason != FailureReason.CHECKSUM && t.state == TaskState.FAILED && t.bytesDone > 0 && (t.size ?: 0) > 0)
         " \u00b7 ${formatBytes(t.bytesDone)} of ${formatBytes(t.size!!)} kept; retry resumes" else ""
     return why + progress
 }

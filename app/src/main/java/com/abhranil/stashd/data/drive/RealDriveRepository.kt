@@ -155,6 +155,7 @@ class RealDriveRepository @Inject constructor(
         return when {
             response.code == 401 -> DriveError.Unauthorized()
             response.code == 404 -> DriveError.NotFound(id)
+            response.code == 403 && reason == "downloadQuotaExceeded" -> DriveError.RateLimited(300_000)
             response.code == 429 -> DriveError.RateLimited(retryAfter)
             response.code == 403 && reason in RATE_REASONS -> DriveError.RateLimited(retryAfter)
             response.code == 403 && reason == "fileNotDownloadable" -> DriveError.NotDownloadable(id)
@@ -173,7 +174,7 @@ class RealDriveRepository @Inject constructor(
     companion object {
         private val ID = Regex("^[A-Za-z0-9_-]{1,200}$")
         private val RATE_REASONS = setOf("rateLimitExceeded", "userRateLimitExceeded")
-        private val CANNOT_DOWNLOAD_REASONS = setOf("cannotDownloadFile", "cannotDownloadAbusiveFile", "downloadQuotaExceeded")
+        private val CANNOT_DOWNLOAD_REASONS = setOf("cannotDownloadFile", "cannotDownloadAbusiveFile")
         private val CONTENT_RANGE = Regex("""bytes (\d+)-(\d+)/(\d+|\*)""")
     }
 }

@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.0-rc.2
+
+- Preserve saved partial-byte counts when Pause or a network failure interrupts remote metadata refresh before the downloader reports its offset.
+- Explain when an all-skipped batch saved no new files, show successful zero-byte batches at 100%, and handle Help links safely when no browser is available.
+- Add the beginner handbook and a separate, unfilled acceptance checklist for Android 16 and Android 13. Include both in release assets and the checksum manifest.
+- Increase versionCode to 6 for same-key updates from rc.1. Public OAuth and physical-phone acceptance remain separate gates.
+
+## 0.4.0-rc.1
+
+- Serialize transfer controls and activate retries atomically; refresh changed remote metadata and maintain independent retry budgets.
+- Preserve an acknowledged Pause/Cancel against late expansion, retry, failure and completion callbacks; a completed batch cannot be paused or cancelled afterward.
+- Migrate to Room v7, move browser drafts out of saved instance state and retain failed-cleanup metadata.
+- Recover scheduling/storage failures; stabilize provider-resolved folder names; correct notification destinations, retained bytes and result accounting.
+- Add contextual first-download guidance, a replayable guide, permission/privacy help, responsive large-text layouts and system-scaled Compose motion.
+- Open saved files/folders, repeat completed batches, report network waits and export a redacted diagnostic summary.
+- Freeze release source, allowlist published assets, archive R8 mappings and add minified/device UI CI checks.
+- Keep public launch gated on owner OAuth/domain verification and physical-phone acceptance.
+
+
 All notable changes, grouped by milestone. Dates are IST (UTC+5:30). Versions are milestone labels; from M3 `versionName` matches (`0.3.0-m3`, versionCode 3). Nothing here has been tested against real Google Drive yet (see [SETUP.md](SETUP.md)).
 
 ## [0.3.1-rc.1] – 2026-11-16
