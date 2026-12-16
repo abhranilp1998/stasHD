@@ -61,8 +61,8 @@ class DownloadExecution @Inject constructor(
             throw e
         } catch (e: Exception) {
             dao.requeueRunning(batchId)
-            dao.setBatchState(batchId, BatchState.PAUSED, com.abhranil.stashd.data.db.PauseReason.SYSTEM,
-                "Download stopped unexpectedly. Tap Resume to try again; completed files are safe.")
+            if (dao.setRunnerState(batchId, BatchState.PAUSED, com.abhranil.stashd.data.db.PauseReason.SYSTEM,
+                "Download stopped unexpectedly. Tap Resume to try again; completed files are safe.") == 0) return RunResult.NotRunnable
             notifier.paused(batchId, title, com.abhranil.stashd.data.db.PauseReason.SYSTEM, null)
             return RunResult.Paused(com.abhranil.stashd.data.db.PauseReason.SYSTEM)
         } finally {

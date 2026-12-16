@@ -210,6 +210,15 @@ interface DownloadDao {
 
     @Query("UPDATE download_batch SET state = :state, pauseReason = :reason, message = :message WHERE id = :batchId")
     suspend fun setBatchState(batchId: Long, state: BatchState, reason: PauseReason? = null, message: String? = null)
+    /** Competing runner/user transitions cannot undo an acknowledged stop or resurrect a finished batch. */
+    @Query("UPDATE download_batch SET state = :state, pauseReason = :reason, message = :message WHERE id = :batchId AND state IN ('EXPANDING','QUEUED','RUNNING')")
+    suspend fun setRunnerState(batchId: Long, state: BatchState, reason: PauseReason? = null, message: String? = null): Int
+    @Query("UPDATE download_batch SET state = :state, pauseReason = NULL, message = :message, finishedAt = :at WHERE id = :batchId AND state IN ('EXPANDING','QUEUED','RUNNING')")
+    suspend fun finishRunnerBatch(batchId: Long, state: BatchState, message: String?, at: Long): Int
+    @Query("UPDATE download_batch SET state = 'QUEUED' WHERE id = :batchId AND state = 'RUNNING'")
+    suspend fun requeueInterruptedBatch(batchId: Long): Int
+    @Query("UPDATE download_batch SET state = 'CANCELLED', pauseReason = NULL, message = NULL, finishedAt = :at WHERE id = :batchId AND state IN ('EXPANDING','QUEUED','RUNNING','PAUSED')")
+    suspend fun cancelActiveBatch(batchId: Long, at: Long): Int
     @Query("UPDATE download_batch SET state = :state, pauseReason = NULL, message = :message, finishedAt = :at WHERE id = :batchId")
     suspend fun finishBatch(batchId: Long, state: BatchState, message: String?, at: Long)
     @Query("UPDATE download_batch SET startedAt = COALESCE(startedAt, :now) WHERE id = :batchId") suspend fun markStarted(batchId: Long, now: Long)
@@ -219,6 +228,8 @@ interface DownloadDao {
     /** Expansion result lands atomically: tasks inserted and batch moved EXPANDING -> QUEUED. */
     @Transaction
     suspend fun savePlan(batchId: Long, tasks: List<FileTaskEntity>, bytes: Long, files: Int, skipped: Int, dups: Int) {
+        // Resume can re-expand an empty plan from QUEUED, but never overwrite a user stop.
+        if (batchOnce(batchId)?.state !in listOf(BatchState.EXPANDING, BatchState.QUEUED)) return
         insertTasks(tasks)
         setPlanTotals(batchId, bytes, files, skipped, dups)
         setBatchState(batchId, BatchState.QUEUED)

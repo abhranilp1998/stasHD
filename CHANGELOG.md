@@ -3,6 +3,7 @@
 ## 0.4.0-rc.1
 
 - Serialize transfer controls and activate retries atomically; refresh changed remote metadata and maintain independent retry budgets.
+- Preserve an acknowledged Pause/Cancel against late expansion, retry, failure and completion callbacks; a completed batch cannot be paused or cancelled afterward.
 - Migrate to Room v7, move browser drafts out of saved instance state and retain failed-cleanup metadata.
 - Recover scheduling/storage failures; stabilize provider-resolved folder names; correct notification destinations, retained bytes and result accounting.
 - Add contextual first-download guidance, a replayable guide, permission/privacy help, responsive large-text layouts and system-scaled Compose motion.

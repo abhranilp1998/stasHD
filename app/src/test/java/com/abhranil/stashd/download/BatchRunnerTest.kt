@@ -341,7 +341,12 @@ class BatchRunnerTest {
         val paused = CompletableDeferred<Unit>()
         val run = async {
             registry.run(id) {
-                runner().run(id) { p -> if (p.bytesDone > 200_000 && !paused.isCompleted) paused.complete(Unit) }
+                runner().run(id) { p ->
+                    if (p.bytesDone > 200_000 && !paused.isCompleted) {
+                        paused.complete(Unit)
+                        kotlinx.coroutines.awaitCancellation()
+                    }
+                }
             }
         }
         paused.await()
@@ -368,7 +373,12 @@ class BatchRunnerTest {
         val inSecond = CompletableDeferred<Unit>()
         val run = async {
             registry.run(id) {
-                runner().run(id) { p -> if (p.filesDone == 1 && p.bytesDone > a1.size + 100_000 && !inSecond.isCompleted) inSecond.complete(Unit) }
+                runner().run(id) { p ->
+                    if (p.filesDone == 1 && p.bytesDone > a1.size + 100_000 && !inSecond.isCompleted) {
+                        inSecond.complete(Unit)
+                        kotlinx.coroutines.awaitCancellation()
+                    }
+                }
             }
         }
         inSecond.await()
@@ -381,6 +391,69 @@ class BatchRunnerTest {
         val tasks = dao.tasks(id)
         assertEquals(TaskState.DONE, tasks.single { it.fileId == "a1" }.state)
         assertTrue(tasks.filter { it.fileId != "a1" && it.fileId != "doc" }.all { it.state == TaskState.CANCELLED && it.tempName == null })
+    }
+
+    @Test fun completionCannotOverwriteAnAcknowledgedPause() = runTest {
+        val id = createWholeRoot()
+        val result = runner().run(id) { p ->
+            if (p.filesDone == 3) controller.pause(id)
+        }
+        assertEquals(RunResult.Paused(PauseReason.USER), result)
+        assertEquals(BatchState.PAUSED, dao.batchOnce(id)!!.state)
+        assertNull(dao.batchOnce(id)!!.finishedAt)
+        assertEquals(3, dao.tasks(id).count { it.state == TaskState.DONE })
+        controller.resume(id)
+        assertEquals(RunResult.Finished(BatchState.COMPLETED), runner().run(id))
+        assertEquals(3, drive.opens.size) // completed files were not fetched again
+    }
+
+    @Test fun completionCannotOverwriteAnAcknowledgedCancel() = runTest {
+        val id = createWholeRoot()
+        val result = runner().run(id) { p ->
+            if (p.filesDone == 3) controller.cancel(id)
+        }
+        assertEquals(RunResult.NotRunnable, result)
+        assertEquals(BatchState.CANCELLED, dao.batchOnce(id)!!.state)
+        assertEquals(3, dao.tasks(id).count { it.state == TaskState.DONE })
+        assertArrayEquals(a1, file("1989 TV", "Disc 1", "01 Welcome.flac").readBytes())
+    }
+
+    @Test fun anExpansionPlanCannotResurrectAPausedBatch() = runTest {
+        val id = createWholeRoot()
+        val result = runner().run(id) { p ->
+            if (p.phase == BatchProgress.Phase.EXPANDING && p.foldersScanned == 1) controller.pause(id)
+        }
+        assertEquals(RunResult.Paused(PauseReason.USER), result)
+        assertEquals(BatchState.PAUSED, dao.batchOnce(id)!!.state)
+        assertTrue(dao.tasks(id).isEmpty())
+        assertTrue(drive.opens.isEmpty())
+        controller.resume(id)
+        assertEquals(RunResult.Finished(BatchState.COMPLETED), runner().run(id))
+    }
+
+    @Test fun anExpansionFailureCannotOverwriteACancel() = runTest {
+        val id = createWholeRoot()
+        val result = runner().run(id) { p ->
+            if (p.phase == BatchProgress.Phase.EXPANDING && p.foldersScanned == 1) {
+                controller.cancel(id)
+                throw DriveError.NotFound("removed folder")
+            }
+        }
+        assertEquals(RunResult.NotRunnable, result)
+        assertEquals(BatchState.CANCELLED, dao.batchOnce(id)!!.state)
+        assertTrue(dao.tasks(id).isEmpty())
+        assertTrue(drive.opens.isEmpty())
+    }
+
+    @Test fun pauseAndCancelCannotChangeAnAlreadyCompletedBatch() = runTest {
+        val id = createWholeRoot()
+        assertEquals(RunResult.Finished(BatchState.COMPLETED), runner().run(id))
+        controller.pause(id)
+        controller.cancel(id)
+        assertEquals(BatchState.COMPLETED, dao.batchOnce(id)!!.state)
+        assertEquals(0, dao.setRunnerState(id, BatchState.PAUSED, PauseReason.USER))
+        assertEquals(0, dao.cancelActiveBatch(id, 2_000))
+        assertEquals(3, dao.tasks(id).count { it.state == TaskState.DONE })
     }
 
     @Test fun serverErrorsRetryWithBackoffAndHonourRetryAfter() = runTest {

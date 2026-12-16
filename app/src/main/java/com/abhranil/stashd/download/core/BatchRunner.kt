@@ -16,6 +16,7 @@ import com.abhranil.stashd.download.storage.Destination
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /** Opens the destination a batch writes to (SAF tree in the app, a plain directory in tests). */
@@ -66,7 +67,7 @@ class BatchRunner(
     private val sleep: suspend (Long) -> Unit = { delay(it) },
     private val persistEveryMs: Long = 1_000,
 ) {
-    suspend fun run(batchId: Long, onProgress: (BatchProgress) -> Unit = {}): RunResult {
+    suspend fun run(batchId: Long, onProgress: suspend (BatchProgress) -> Unit = {}): RunResult {
         val batch = dao.batchOnce(batchId) ?: return RunResult.NotRunnable
         if (!batch.state.isActive || batch.state == BatchState.PAUSED) return RunResult.NotRunnable
         try {
@@ -75,7 +76,7 @@ class BatchRunner(
                 expand(batch, onProgress)?.let { return it }
             }
             dao.requeueRunning(batchId) // a previous run was killed mid-file
-            dao.setBatchState(batchId, BatchState.RUNNING)
+            if (dao.setRunnerState(batchId, BatchState.RUNNING) == 0) return stoppedResult(batchId)
             dao.markStarted(batchId, clock())
             return downloadAll(dao.batchOnce(batchId)!!, onProgress)
         } catch (e: CancellationException) {
@@ -83,7 +84,7 @@ class BatchRunner(
                 dao.requeueRunning(batchId)
                 // User pause/cancel already wrote PAUSED/CANCELLED; a system stop leaves RUNNING -> QUEUED
                 // (EXPANDING stays EXPANDING: the plan is saved atomically, so expansion simply reruns).
-                if (dao.batchOnce(batchId)?.state == BatchState.RUNNING) dao.setBatchState(batchId, BatchState.QUEUED)
+                dao.requeueInterruptedBatch(batchId)
             }
             throw e
         }
@@ -91,13 +92,14 @@ class BatchRunner(
 
     // ---- Expansion -------------------------------------------------------------------------------------------
 
-    private suspend fun expand(batch: DownloadBatchEntity, onProgress: (BatchProgress) -> Unit): RunResult? {
+    private suspend fun expand(batch: DownloadBatchEntity, onProgress: suspend (BatchProgress) -> Unit): RunResult? {
         val picks = dao.items(batch.id).map { it.toPick() }
         var failures = 0
         while (true) {
             try {
                 val result = SelectionExpander(drive).expand(picks, batch.keepStructure) { folders, files ->
                     onProgress(BatchProgress(batch.id, BatchProgress.Phase.EXPANDING, 0, 0, 0, files, null, folders))
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 }
                 val tasks = result.files.map { f ->
                     FileTaskEntity(
@@ -140,7 +142,7 @@ class BatchRunner(
 
     // ---- Files -----------------------------------------------------------------------------------------------
 
-    private suspend fun downloadAll(batch: DownloadBatchEntity, onProgress: (BatchProgress) -> Unit): RunResult {
+    private suspend fun downloadAll(batch: DownloadBatchEntity, onProgress: suspend (BatchProgress) -> Unit): RunResult {
         val dest = destinations.open(batch.destTreeUri)
         val all = dao.tasks(batch.id)
         val counted = all.filter { it.state != TaskState.SKIPPED }
@@ -150,14 +152,17 @@ class BatchRunner(
         var filesDone = counted.count { it.state == TaskState.DONE }
         var networkStreak = 0
 
-        fun report(current: String?, currentBytes: Long) = onProgress(
+        suspend fun report(current: String?, currentBytes: Long) = onProgress(
             BatchProgress(batch.id, BatchProgress.Phase.DOWNLOADING, doneBytes + currentBytes, totalBytes, filesDone, totalFiles, current),
         )
 
         for (start in dao.runnableTasks(batch.id)) {
+            if (dao.batchOnce(batch.id)?.state != BatchState.RUNNING) return stoppedResult(batch.id)
             var task = start
             dao.markRunning(task.id, clock())
             while (true) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if (dao.batchOnce(batch.id)?.state != BatchState.RUNNING) return stoppedResult(batch.id)
                 val listener = Listener(task.id, onChanged = { now ->
                     totalBytes += (now.size ?: 0L) - (task.size ?: 0L)
                     task = dao.task(task.id) ?: task
@@ -210,7 +215,8 @@ class BatchRunner(
                                     }
                                     if (++networkStreak >= policy.maxAttempts) {
                                         dao.requeue(task.id)
-                                        dao.setBatchState(batch.id, BatchState.QUEUED, null, "Waiting for network")
+                                        if (dao.setRunnerState(batch.id, BatchState.QUEUED, null, "Waiting for network") == 0)
+                                            return stoppedResult(batch.id)
                                         return RunResult.RetryLater
                                     }
                                 }
@@ -226,11 +232,11 @@ class BatchRunner(
 
         val tasks = dao.tasks(batch.id)
         val state = if (tasks.any { it.state == TaskState.FAILED }) BatchState.COMPLETED_WITH_ERRORS else BatchState.COMPLETED
-        dao.finishBatch(batch.id, state, null, clock())
+        if (dao.finishRunnerBatch(batch.id, state, null, clock()) == 0) return stoppedResult(batch.id)
         return RunResult.Finished(state)
     }
 
-    private inner class Listener(private val taskId: Long, private val onChanged: suspend (RemoteFingerprint) -> Unit, private val onBytes: (Long) -> Unit) : FileJobListener {
+    private inner class Listener(private val taskId: Long, private val onChanged: suspend (RemoteFingerprint) -> Unit, private val onBytes: suspend (Long) -> Unit) : FileJobListener {
         @Volatile var last = 0L
         private var persistedAt = 0L
         override suspend fun namesClaimed(finalName: String, tempName: String) = dao.claimNames(taskId, finalName, tempName)
@@ -253,14 +259,20 @@ class BatchRunner(
     }
 
     private suspend fun pause(batchId: Long, reason: PauseReason, message: String?): RunResult {
-        dao.setBatchState(batchId, BatchState.PAUSED, reason, message)
+        if (dao.setRunnerState(batchId, BatchState.PAUSED, reason, message) == 0) return stoppedResult(batchId)
         Log.w(TAG, "batch $batchId paused: $reason")
         return RunResult.Paused(reason)
     }
 
     private suspend fun failBatch(batchId: Long, message: String?): RunResult {
-        dao.finishBatch(batchId, BatchState.FAILED, message, clock())
+        if (dao.finishRunnerBatch(batchId, BatchState.FAILED, message, clock()) == 0) return stoppedResult(batchId)
         return RunResult.Finished(BatchState.FAILED)
+    }
+
+    private suspend fun stoppedResult(batchId: Long): RunResult {
+        val batch = dao.batchOnce(batchId)
+        return if (batch?.state == BatchState.PAUSED) RunResult.Paused(batch.pauseReason ?: PauseReason.USER)
+        else RunResult.NotRunnable
     }
 
     companion object { private const val TAG = "Stashd/Batch" }

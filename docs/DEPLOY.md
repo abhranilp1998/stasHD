@@ -44,11 +44,12 @@ Target SDK remains 35 and compile SDK 36. This project is not being submitted to
 
 See [RELEASING.md](RELEASING.md). Publish the signed APK, SHA256SUMS.txt, public certificate and build-info.json from the reviewed source commit. Keep candidates as prereleases until real-use acceptance is complete. Demo releases must retain their separate package and sample-data label.
 
-## 0.4.0-rc.1 engineering verification — 2026-12-14
+## 0.4.0-rc.1 engineering verification — rechecked 2026-12-16
 
-- 182 unit/Robolectric tests passed, including the new queue-race, simultaneous-retry, metadata-refresh and cleanup regressions. Room v4-through-v7 migration retains queued/history data and initializes independent retry counters.
+- 187 unit/Robolectric tests passed. Five additional regressions cover completion versus Pause/Cancel, expansion versus Pause/Cancel and commands arriving after completion. Room v4-through-v7 migration retains queued/history data and initializes independent retry counters.
 - Lint reports no issues after the resource, dependency-catalog and KTX cleanup.
-- Both instrumented first-use tests passed on Android 13 at 200% text size with animator duration scale zero: permission-guide navigation/replay and selection/destination controls remained reachable. The assertions explicitly wait for asynchronous folder resolution.
+- Both instrumented first-use tests passed on Android 13 on 14 December at 200% text size with animator duration scale zero: permission-guide navigation/replay and selection/destination controls remained reachable. The assertions explicitly wait for asynchronous folder resolution.
+- The hosted emulator startup timed out before UI assertions. CI now uses a pinned emulator-runner action with explicit KVM setup and current SwiftShader options; the device-check script retains logs and device properties before teardown. A successful hosted check is still required before uploading a release.
 - The API 37 Espresso run failed in the test framework's removed InputManager.getInstance API, before app assertions; it is not recorded as a pass. CI uses API 35. The Android 13 disposable session's low-storage reserve was reduced and caches trimmed for installation; no physical phone or saved AVD was changed.
 - The real-Drive minified candidate built and passed signature/pinned-certificate, package, checksum, ZIP and 16 KB native alignment checks. Release assets include R8 mapping. Rebuild from the final committed source before uploading; no dirty build should be promoted.
 - Current running-app screenshots are in [production captures](screenshots/production/). These show sample-data UI, not live Google authentication or hardware animation performance.

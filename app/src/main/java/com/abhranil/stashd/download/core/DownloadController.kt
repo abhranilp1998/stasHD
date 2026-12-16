@@ -97,7 +97,8 @@ class DownloadController(
         transitions.withLock {
             val b = dao.batchOnce(batchId) ?: return
             if (!b.state.isActive || b.state == BatchState.PAUSED) return
-            dao.setBatchState(batchId, BatchState.PAUSED, reason, null)
+            // Completion and Pause compete in SQLite: the first committed transition wins.
+            if (dao.setRunnerState(batchId, BatchState.PAUSED, reason, null) == 0) return
             registry.stop(batchId)
             scheduler.unschedule(batchId)
         }
@@ -130,7 +131,7 @@ class DownloadController(
         transitions.withLock {
             val b = dao.batchOnce(batchId) ?: return
             if (!b.state.isActive) return
-            dao.finishBatch(batchId, BatchState.CANCELLED, null, clock())
+            if (dao.cancelActiveBatch(batchId, clock()) == 0) return
             registry.stop(batchId)
             scheduler.unschedule(batchId)
             deletePartials(b)
