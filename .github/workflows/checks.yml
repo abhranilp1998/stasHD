@@ -29,6 +29,17 @@ jobs:
         run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
       - name: Install emulator image with bounded retries
         run: bash scripts/Install-AndroidTestImage.sh
+      - name: Resolve Gradle plugins with bounded retries
+        shell: bash
+        run: |
+          chmod +x gradlew
+          for attempt in 1 2 3; do
+            refresh=()
+            if (( attempt > 1 )); then refresh=(--refresh-dependencies); fi
+            if ./gradlew help "${refresh[@]}" --stacktrace --console=plain --no-daemon; then exit 0; fi
+            if (( attempt < 3 )); then sleep 5; fi
+          done
+          exit 1
       - name: Unit tests, lint, and debug build
         run: |
           chmod +x gradlew
