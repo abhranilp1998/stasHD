@@ -63,7 +63,10 @@ try {
     $mapping = Join-Path $projectDirectory "app\build\outputs\mapping\$variant\mapping.txt"
     if (!(Test-Path -LiteralPath $mapping)) { throw 'Release R8 mapping is missing.' }
     Copy-Item -LiteralPath $mapping -Destination (Join-Path $output 'R8-mapping.txt')
-    @($assetName, 'release-certificate.pem', 'build-info.json', 'R8-mapping.txt') | ForEach-Object {
+    foreach ($guide in @('USER-GUIDE.md', 'PHONE-TEST-CHECKLIST.md')) {
+        Copy-Item -LiteralPath (Join-Path $projectDirectory "docs\$guide") -Destination (Join-Path $output $guide)
+    }
+    @($assetName, 'release-certificate.pem', 'build-info.json', 'R8-mapping.txt', 'USER-GUIDE.md', 'PHONE-TEST-CHECKLIST.md') | ForEach-Object {
         $digest = (Get-FileHash -LiteralPath (Join-Path $output $_) -Algorithm SHA256).Hash.ToLowerInvariant()
         "$digest  $_"
     } | Set-Content -LiteralPath (Join-Path $output 'SHA256SUMS.txt') -Encoding utf8NoBOM

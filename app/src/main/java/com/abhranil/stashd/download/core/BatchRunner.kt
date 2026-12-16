@@ -183,10 +183,10 @@ class BatchRunner(
                     report(null, 0)
                     break
                 } catch (e: CancellationException) {
-                    withContext(NonCancellable) { dao.setBytes(task.id, listener.last) }
+                    withContext(NonCancellable) { listener.last?.let { dao.setBytes(task.id, it) } }
                     throw e
                 } catch (e: Exception) {
-                    dao.setBytes(task.id, listener.last)
+                    listener.last?.let { dao.setBytes(task.id, it) }
                     task = dao.task(task.id) ?: break
                     val msg = e.message
                     when (val d = policy.classify(e)) {
@@ -237,7 +237,9 @@ class BatchRunner(
     }
 
     private inner class Listener(private val taskId: Long, private val onChanged: suspend (RemoteFingerprint) -> Unit, private val onBytes: suspend (Long) -> Unit) : FileJobListener {
-        @Volatile var last = 0L
+        // Before the downloader reports its actual offset (e.g. while awaiting metadata), the
+        // durable count is still the best known value. Cancellation must not replace it with zero.
+        @Volatile var last: Long? = null
         private var persistedAt = 0L
         override suspend fun namesClaimed(finalName: String, tempName: String) = dao.claimNames(taskId, finalName, tempName)
         override suspend fun remoteChanged(now: RemoteFingerprint) {

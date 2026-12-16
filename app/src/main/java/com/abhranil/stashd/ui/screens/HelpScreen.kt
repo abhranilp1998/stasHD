@@ -83,6 +83,11 @@ fun HelpScreen(onBack: () -> Unit, vm: HelpViewModel = hiltViewModel()) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var exportMessage by remember { mutableStateOf<String?>(null) }
+    fun openLink(url: String) {
+        try { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }
+        catch (_: android.content.ActivityNotFoundException) { exportMessage = "No browser is available. Enable or install a browser and try again." }
+        catch (_: SecurityException) { exportMessage = "Android blocked this link. Open it in your browser instead." }
+    }
     val restoreFolder = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             try {
@@ -122,7 +127,7 @@ fun HelpScreen(onBack: () -> Unit, vm: HelpViewModel = hiltViewModel()) {
             Text("Background work: Android manages transfers and network constraints. An unmetered-only download waits for a suitable connection. Reopen Stashd after a system stop and use Resume when offered.")
             Text("On this phone: account email, recent folder metadata, saved selections and download history are stored locally. Drive tokens remain in memory; Google Play services manages its authorization grant. Stashd has no developer-run upload or analytics server.")
             Text("Signing out clears account access and cached folder listings; downloads and history remain. Uninstalling or clearing app data removes history and queue. Android app backup is disabled; files in your chosen destination remain separate.")
-            TextButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, "https://myaccount.google.com/connections".toUri())) }) { Text("Manage Google account access") }
+            TextButton(onClick = { openLink("https://myaccount.google.com/connections") }) { Text("Manage Google account access") }
             Text("Current limits", style = MaterialTheme.typography.titleLarge)
             Text("Google Docs/Sheets/Slides export and empty-directory copying are not supported. One batch and one file run at a time. Skip existing uses name and size, not content verification. Files may be skipped if their owner blocks downloads.")
             Text("Storage recovery", style = MaterialTheme.typography.titleLarge)
@@ -132,8 +137,8 @@ fun HelpScreen(onBack: () -> Unit, vm: HelpViewModel = hiltViewModel()) {
             vm.cleanupMessage?.let { Text(it) }
             Text("Updates & support", style = MaterialTheme.typography.titleLarge)
             Text("Install updates over the existing app using the same release signing key. Do not uninstall to update if you need to keep history. Include the app version and Android version when reporting a problem; do not post private folder links or account tokens.")
-            TextButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, "https://github.com/abhranilp1998/stasHD/releases".toUri())) }) { Text("GitHub releases") }
-            TextButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, "https://github.com/abhranilp1998/stasHD/issues".toUri())) }) { Text("Report a problem") }
+            TextButton(onClick = { openLink("https://github.com/abhranilp1998/stasHD/releases") }) { Text("GitHub releases") }
+            TextButton(onClick = { openLink("https://github.com/abhranilp1998/stasHD/issues") }) { Text("Report a problem") }
             OutlinedButton(onClick = { export.launch("stashd-diagnostics.json") }) { Text("Export diagnostic summary") }
             exportMessage?.let { Text(it) }
             Text("Stashd ${com.abhranil.stashd.BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelMedium)

@@ -55,3 +55,10 @@ See [RELEASING.md](RELEASING.md). Publish the signed APK, SHA256SUMS.txt, public
 - Current running-app screenshots are in [production captures](screenshots/production/). These show sample-data UI, not live Google authentication or hardware animation performance.
 
 Public OAuth verification, domain/contact details, signing backup confirmation and physical-phone acceptance remain owner gates. Follow [PUBLIC-LAUNCH.md](PUBLIC-LAUNCH.md); do not promote this candidate to an unrestricted stable release based on these checks.
+
+
+## rc.1 final evidence and rc.2 review
+
+Hosted [rc.1 checks](https://github.com/abhranilp1998/stasHD/actions/runs/49858284753) ultimately passed: 187 unit tests, lint and both API 35 first-use UI tests. The signed API 37 / 16 KB sample completed 24 files / 87,600,000 byte-exact bytes after Pause/Resume and repeated low-memory process kills. Google background services were temporarily disabled in that disposable 2 GB guest to finish the offline sample. This is not physical-phone or live Google evidence.
+
+rc.2 adds a metadata-refresh cancellation regression, accurate all-skipped completion text, safe Help links, version code 6 and downloadable guides. Release scripts require successful CI for the exact committed source and include the handbook/checklist in the asset hashes. Use [PHONE-TEST-CHECKLIST.md](PHONE-TEST-CHECKLIST.md) for the remaining hardware and Google checks; leave untested cases unmarked.

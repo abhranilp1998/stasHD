@@ -368,6 +368,46 @@ class BatchRunnerTest {
         assertArrayEquals(a1, file("1989 TV", "Disc 1", "01 Welcome.flac").readBytes())
     }
 
+    @Test fun pausingDuringResumeMetadataKeepsThePreviouslySavedBytes() = runTest {
+        val id = createWholeRoot()
+        val partialReady = CompletableDeferred<Unit>()
+        val first = async {
+            registry.run(id) {
+                runner().run(id) { p ->
+                    if (p.bytesDone > 200_000 && !partialReady.isCompleted) {
+                        partialReady.complete(Unit)
+                        kotlinx.coroutines.awaitCancellation()
+                    }
+                }
+            }
+        }
+        partialReady.await()
+        controller.pause(id)
+        try { first.await() } catch (_: CancellationException) {}
+        val before = dao.tasksWithPartials(id).single()
+        val metadataStarted = CompletableDeferred<Unit>()
+        val heldDrive = object : com.abhranil.stashd.data.drive.DriveRepository by drive {
+            override suspend fun fileMetadata(fileId: String, resourceKey: String?): com.abhranil.stashd.data.drive.DriveItem {
+                metadataStarted.complete(Unit)
+                kotlinx.coroutines.awaitCancellation()
+            }
+        }
+        val heldRunner = BatchRunner(dao, heldDrive, destinations, FileDownloader(heldDrive, Dispatchers.Unconfined, 0))
+        controller.resume(id)
+        val resumed = async { registry.run(id) { heldRunner.run(id) } }
+        metadataStarted.await()
+        controller.pause(id)
+        try { resumed.await() } catch (_: CancellationException) {}
+
+        assertTrue(before.bytesDone > 0)
+        assertEquals(before.bytesDone, dao.task(before.id)!!.bytesDone)
+        assertEquals(before.bytesDone, file("1989 TV", "Disc 1", before.tempName!!).length())
+        assertEquals(BatchState.PAUSED, dao.batchOnce(id)!!.state)
+        controller.resume(id)
+        assertEquals(RunResult.Finished(BatchState.COMPLETED), runner().run(id))
+        assertArrayEquals(a1, file("1989 TV", "Disc 1", "01 Welcome.flac").readBytes())
+    }
+
     @Test fun cancelDeletesPartialsButKeepsFinishedFiles() = runTest {
         val id = createWholeRoot()
         val inSecond = CompletableDeferred<Unit>()

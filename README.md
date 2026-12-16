@@ -2,7 +2,7 @@
 
 Save selected Google Drive files and folders to your Android phone. Folder downloads are expanded recursively, overlapping selections are deduplicated, and partial downloads can resume.
 
-**Candidate source: 0.4.0-rc.1.** Public GitHub distribution is the goal. Public OAuth verification and acceptance on physical phones remain required; the APK and emulator alone do not prove production readiness. See [owner actions and launch gates](docs/PUBLIC-LAUNCH.md).
+**Candidate source: 0.4.0-rc.2.** Public GitHub distribution is the goal. Public OAuth verification and acceptance on physical phones remain required; the APK and emulator alone do not prove production readiness. See [owner actions and launch gates](docs/PUBLIC-LAUNCH.md).
 
 ## Install
 
@@ -12,6 +12,8 @@ Use the APK attached to [GitHub Releases](https://github.com/abhranilp1998/stasH
 - **Stashd Demo** (`com.abhranil.stashd.demo`): generated sample files, clearly labelled, with no Google sign-in. It can coexist with Stashd.
 
 APK releases use a permanent signing certificate. Updates keep the same key and increase versionCode. A debug APK normally uses a different key and cannot be replaced by a release APK in place. See [signing and release instructions](docs/RELEASING.md).
+
+[User handbook](docs/USER-GUIDE.md) · [Phone testing checklist](docs/PHONE-TEST-CHECKLIST.md)
 
 ## Download workflow
 

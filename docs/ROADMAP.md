@@ -1,6 +1,6 @@
 # Stashd priorities
 
-Current candidate: **0.4.0-rc.1**. The immediate goal is dependable selected-file and folder downloads on the owner's phone, installed from GitHub Releases. [DEPLOY.md](DEPLOY.md) records completed checks and remaining acceptance work.
+Current candidate: **0.4.0-rc.2**. The immediate goal is dependable selected-file and folder downloads on the owner's phone, installed from GitHub Releases. [DEPLOY.md](DEPLOY.md) records completed checks and remaining acceptance work.
 
 ## Implemented
 

@@ -230,7 +230,11 @@ fun DownloadsScreen(
         }
         val done = live?.bytesDone ?: totals?.doneBytes ?: 0L
         val total = live?.totalBytes?.takeIf { it > 0 } ?: totals?.totalBytes ?: b.totalBytes
-        val fraction = if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else 0f
+        val fraction = when {
+            b.state == BatchState.COMPLETED -> 1f
+            total > 0 -> (done.toFloat() / total).coerceIn(0f, 1f)
+            else -> 0f
+        }
         val speed = live?.bytesPerSecond ?: 0.0
 
         LazyColumn(
@@ -307,7 +311,11 @@ fun DownloadsScreen(
                 }
             }
             if (b.state == BatchState.COMPLETED || b.state == BatchState.COMPLETED_WITH_ERRORS) item {
-                Text("Saved locally. Your Drive originals are unchanged.", style = MaterialTheme.typography.bodyMedium)
+                Text(when {
+                    totals == null -> "Checking saved files…"
+                    (totals?.doneFiles ?: 0) > 0 -> "Saved locally. Your Drive originals are unchanged."
+                    else -> "No new files were saved. Check History for skipped items and failures."
+                }, style = MaterialTheme.typography.bodyMedium)
             }
             items(completed, key = { "saved-${it.id}" }) { file ->
                 androidx.compose.material3.TextButton(onClick = { file.finalUri?.let { openDownloaded(context, it) } }) {

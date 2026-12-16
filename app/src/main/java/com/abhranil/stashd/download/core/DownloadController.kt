@@ -123,7 +123,7 @@ class DownloadController(
                 registry.stop(batchId)
                 deletePartials(batch)
                 dao.replaceDestination(batchId, treeUri)
-        }
+            }
         }
     }
 

@@ -1,6 +1,6 @@
 # Public launch: owner actions and acceptance gates
 
-Candidate: 0.4.0-rc.1. Keep it a prerelease until the gates below have evidence. A build or sample-data transfer does not establish live Google acceptance.
+Candidate: 0.4.0-rc.2. Keep it a prerelease until the gates below have evidence. A build or sample-data transfer does not establish live Google acceptance.
 
 ## What the owner must do
 
@@ -11,6 +11,8 @@ Candidate: 0.4.0-rc.1. Keep it a prerelease until the gates below have evidence.
 5. Back up C:\Users\Abhranil\.stashd\signing\stashd-release.p12 separately from the project, and save its password in a password manager. Run scripts/Copy-SigningPassword.ps1 locally to copy it, save it, then clear the clipboard. A DPAPI file alone is not portable recovery. Do not send secrets in chat.
 6. Check whether either phone already contains Stashd downloads/history before replacing an APK. Test the same-key candidate on OnePlus/OxygenOS Android 16 and the Android 13 phone. Keep this evidence device-specific.
 7. Choose an application license if developer reuse is intended. Public APK installation and open-source redistribution are different permissions; no license has been selected on your behalf.
+
+Use the [handbook](USER-GUIDE.md) and record results with the [phone testing checklist](PHONE-TEST-CHECKLIST.md).
 
 ## Phone acceptance (both devices)
 
@@ -28,7 +30,7 @@ Candidate: 0.4.0-rc.1. Keep it a prerelease until the gates below have evidence.
 ## Release operations
 
 - Require Android checks before merging main; review diffs. CI builds a minified sample with a disposable key, never the permanent key.
-- Build from a frozen reviewed commit. Publish only the APK, public certificate, build-info, R8 mapping and checksum manifest through the allowlisted script. The script rejects changed source and commits without successful GitHub Actions.
+- Build from a frozen reviewed commit. Publish only the APK, public certificate, build-info, R8 mapping, handbook, phone checklist and checksum manifest through the allowlisted script. The script rejects changed source and commits without successful GitHub Actions.
 - Preserve R8 mapping for crash diagnosis. Help exports a redacted diagnostic summary without emails, file names or folder links. Users can report problems through GitHub Issues.
 - A failed rollout should be superseded by a higher-versionCode same-key build; do not instruct users to uninstall and lose their queue/history.
 

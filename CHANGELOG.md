@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0-rc.2
+
+- Preserve saved partial-byte counts when Pause or a network failure interrupts remote metadata refresh before the downloader reports its offset.
+- Explain when an all-skipped batch saved no new files, show successful zero-byte batches at 100%, and handle Help links safely when no browser is available.
+- Add the beginner handbook and a separate, unfilled acceptance checklist for Android 16 and Android 13. Include both in release assets and the checksum manifest.
+- Increase versionCode to 6 for same-key updates from rc.1. Public OAuth and physical-phone acceptance remain separate gates.
+
 ## 0.4.0-rc.1
 
 - Serialize transfer controls and activate retries atomically; refresh changed remote metadata and maintain independent retry budgets.
