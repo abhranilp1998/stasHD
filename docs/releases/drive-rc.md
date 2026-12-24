@@ -1,4 +1,4 @@
-# Stashd 0.4.0-rc.2
+# Stashd 0.4.0-rc.3
 
 Production hardening and a guided Compose experience. This remains a release candidate: public OAuth verification and physical-phone acceptance have not been completed.
 
@@ -13,8 +13,8 @@ Production hardening and a guided Compose experience. This remains a release can
 See docs/PUBLIC-LAUNCH.md for owner actions, deliberate limits and phone acceptance. No sample/emulator result should be represented as live Google verification.
 
 
-Review fixes in rc.2: retained progress no longer resets when Pause interrupts metadata refresh; all-skipped batches explain that no new files were saved; Help handles unavailable browsers. Version code 6 updates the existing permanent-key installation.
+rc.3 adds optional Android file and folder selection, offline local copies, source permission cleanup, main-thread Drive fixes, safer recovery and History access. Version code 7 updates the existing permanent-key installation. Stashd Preview uses a different package and remains separate.
 
-Start here: [User handbook](https://github.com/abhranilp1998/stasHD/blob/v0.4.0-rc.2/docs/USER-GUIDE.md) · [Phone testing checklist](https://github.com/abhranilp1998/stasHD/blob/v0.4.0-rc.2/docs/PHONE-TEST-CHECKLIST.md). Both are also attached with checksums. Run the checklist on the Android 16 OnePlus and Android 13 phone; report Pass / Fail / Blocked with device and app versions.
+Start here: [User handbook](https://github.com/abhranilp1998/stasHD/blob/v0.4.0-rc.3/docs/USER-GUIDE.md) · [Phone testing checklist](https://github.com/abhranilp1998/stasHD/blob/v0.4.0-rc.3/docs/PHONE-TEST-CHECKLIST.md). Both are also attached with checksums. Run the checklist on the Android 16 OnePlus and Android 13 phone; report Pass / Fail / Blocked with device and app versions.
 
 The release is built from merged main after successful CI. build-info.json identifies the exact source commit; the APK retains the permanent signing key. Current automated results are linked from the release commit's GitHub Actions. Live Google authorization and physical-phone acceptance remain unconfirmed here.

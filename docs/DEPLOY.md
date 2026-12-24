@@ -1,5 +1,36 @@
 # Release acceptance
 
+## 0.4.0-rc.4 preview · 25 December 2026
+
+Version code 8 keeps the separate rc.3 preview identity. An earlier rc.4 rehearsal covered the Android picker, sharing and copy verification. At that point 247 local tests passed and both debug and preview lint reported zero issues. Packaging verified the pinned preview signer, 16 KB APK and native alignment and seven files. The configured OAuth and manual sync rehearsal passed 258 tests and both lint variants, including mocked My Drive, consent and account-change cases. Final packaging repeats those checks after CI.
+
+On an API 37 emulator with 16 KB pages, rc.3 copied an empty file, 27 bytes of text and an 8 MiB nested binary. The first rc.4 build installed over it. History retained the completed batch and the destination was available. Selecting the text and empty files together in Android Files and sharing to Stashd opened a review. Neither shared copy appeared before Start. Both completed and their SHA-256 values matched the originals. Only the picker batch offered a repeat. This exercise used the local provider and the pre-release APK. It does not establish Google account access.
+
+### Google account and device evidence
+
+| Build | Observed | Still to verify |
+|---|---|---|
+| Permanently signed rc.2 on a physical Samsung | The owner confirmed Google sign-in. The **Open a Drive folder** screen was visible. | Read-only Drive consent, an API response, folder contents and downloaded bytes. |
+| rc.4 Preview | The optional **Google Drive** configuration uses the same public Web client as rc.2 and a different Android package and signer. | [Preview Android client registration](RELEASING.md#optional-google-drive-access-for-preview-testers), tester eligibility, sign-in, consent, **My Drive**, shared folder links and file transfers. |
+
+Check each package separately. In Preview, confirm that declining Google access still leaves the Android picker available. Use a controlled Drive folder to compare downloaded paths, file contents and exclusions.
+
+### Manual sync acceptance
+
+On the API 37 emulator, History offered sync for the durable picker batch only. After a cancellation check, a single pass saved a new nested text file and a numbered revision of the 27-byte file, skipped the unchanged 8 MiB file and retained the empty file removed from the source. SHA-256 checks confirmed the new content and both 27-byte versions. An unchanged repeat saved zero files, skipped three and preserved all five destination files.
+
+Test **History → Sync to device → Sync now** separately for a finished picker download and a finished Drive download. Add one source file, edit another without changing its size and remove a third. Verify one new file, a numbered copy of the edit and preservation of the old copies. Repeat without changes and check that no extra copies appear. Confirm that temporary shares offer no sync action. Record the package, device, provider and outcome for each run.
+
+## 0.4.0-rc.3 preview · 25 December 2026
+
+- Version code 7, package `com.abhranil.stashd.preview`, debug certificate, minified and non-debuggable. The existing signed Stashd installation is separate.
+- JDK 17 on macOS passed all 229 JVM/Robolectric tests. Both debug and preview lint reports show zero issues. Built the preview and the debug instrumentation APK.
+- An isolated API 37 emulator with 16 KB pages ran the preview alongside the public rc.2 app. Android's picker supplied a folder with an empty file, a 22-byte text file and a nested 16 MiB binary. With notifications denied the preview completed 3/3. Pulling the result back and comparing directories found all 16,777,238 bytes identical, with matching paths and no partial files. An in-place preview reinstall preserved History. Download again skipped the three existing matches without duplicating files.
+- The public rc.2 release matched all six checksums, its expected source commit and the pinned permanent certificate. On the clean emulator, Continue with Google reached Google Play services account setup. Cancelling returned to Welcome.
+- Live Google Drive authorization, cloud-provider behavior and physical-device acceptance remain unverified. The preview is for testing Android picker transfers. It does not replace the signed Drive APK. See the [plan](IMPLEMENTATION.md) and [phone checklist](PHONE-TEST-CHECKLIST.md).
+
+## Previous releases
+
 Candidate: **0.3.1-rc.1**, versionCode 4. Evidence recorded on 16 November 2026. This checklist separates completed checks from work that needs the owner's Google account or physical phone.
 
 ## Completed locally

@@ -1,54 +1,44 @@
-# Phone testing — Stashd 0.4.0-rc.2
+# Phone testing · Stashd Preview 0.4.0-rc.4
 
-Test the **real Stashd APK**, version code **6**, on both phones. Mark each result **Pass / Fail / Blocked**; explain blocked steps. Nothing below is pre-marked as passed. [Handbook](USER-GUIDE.md) · [Release](https://github.com/abhranilp1998/stasHD/releases/tag/v0.4.0-rc.2).
+Test the [preview APK](https://github.com/abhranilp1998/stasHD/releases/tag/v0.4.0-rc.4-preview), version code 8, on Android 13 and OnePlus/OxygenOS Android 16. Record each phone, OS build, app version and result separately. Mark each check **Pass**, **Fail** or **Blocked** with a reason. Keep evidence from the [permanently signed rc.2](https://github.com/abhranilp1998/stasHD/releases/tag/v0.4.0-rc.2) separate. These are planned checks.
 
-| Device | Android / OS build | Installed Stashd version | Result |
-|---|---|---|---|
-| OnePlus daily driver | Android 16 / OxygenOS: ___ | ___ | Not run |
-| Second phone | Android 13 / build: ___ | ___ | Not run |
+## Setup and first copy
 
-## Prepare
+- [ ] Use disposable source files and a separate local destination. Include an empty file, a binary with a known checksum, a file over 250 MB, nested folders, duplicate names and an empty folder. Add a Google Doc for Drive tests.
+- [ ] Before updating rc.3 Preview, record History and paused progress. Update without uninstalling. Confirm both Preview and the main app still open. Report any signature conflict without clearing data.
+- [ ] Start without Google sign-in. Try **Files** and **Folder** separately. Cancel and retry each picker. Repeat locally offline. Try an installed cloud provider and record whether it offers folders.
+- [ ] Compare returned files against originals using SHA-256. Check paths, zero-byte files, duplicate names, skipped documents, empty folders and absence of unfinished files after success. Confirm an all-skipped batch reports no new copies.
 
-- [ ] Use your personal/Stashd Google account, not CoralERP Mobility. While access is restricted, confirm this account is an allowed test user in the OAuth project.
-- [ ] Prepare a small personal Drive folder: a text file, a zero-byte file, a binary with known contents, two nested folders containing identically named files with different contents, one empty folder, and a Google Doc. Keep a source copy/checksums on the PC.
-- [ ] Have a larger file (at least 250 MB) for interruption tests. Use disposable test copies and enough free space.
-- [ ] If Stashd is already installed, record history and a paused batch's progress **before updating**. Do not uninstall or clear data. A debug-key conflict must be reported rather than worked around by deleting valuable state.
+## Shares and Drive links
 
-## Core checks — both phones
+- [ ] Share one file and then several files. Check review appears before any transfer. Start, compare bytes and verify History offers neither repeat nor sync for temporary shares.
+- [ ] Interrupt a temporary share and let access expire. Confirm the app asks for a new share and saved copies remain.
+- [ ] Paste and share Drive links. Check external opening requires a tap. Try an unrelated URL. Opening a link must never enqueue files by itself.
 
-| Done | Test | Expected result |
-|---|---|---|
-| [ ] | Install/update from the release APK | Correct version; existing same-key history, selections and paused queue remain. |
-| [ ] | Welcome, sign-in and consent | Purpose and read-only scope are clear. Cancel/decline and retry without a crash; the intended Google account is used. |
-| [ ] | Browse/select/review | Folder names open; checkboxes select; parent/shortcut overlaps do not produce duplicate downloads. Selection can be cleared without affecting Drive. |
-| [ ] | Folder picker | Create/select a local subfolder, grant access, and return to review. Cancel the picker and retry safely. |
-| [ ] | Decline notifications | Downloads and in-app controls still work. Enable notifications later and check Pause/Cancel plus notification body navigation. |
-| [ ] | Complete the small folder | Supported files have correct paths/content. Google Docs and empty folders are omitted; skipped reasons/counts are clear. |
-| [ ] | Verify downloaded bytes | Compare the downloaded binary/text to the originals; zero-byte file stays zero bytes. Also download it alone: successful completion shows 100%. No .stashdpart remains after a successful batch. |
-| [ ] | Pause a larger file, then Resume | Progress remains stable while paused, partial bytes stay, and Resume completes byte-identically. Try Pause again immediately after Resume. |
-| [ ] | Cancel during a later file | Completed files remain; unfinished partials disappear or pending cleanup explains how to recover. |
-| [ ] | Network off/on | Work waits/retries without corrupting files. With unmetered-only enabled, a metered connection waits. |
-| [ ] | Lock screen / use another app | Observe background progress or an explained recoverable state. Record default OxygenOS battery behavior before changing settings. |
-| [ ] | System Stop / force-stop, then reopen | No silent restart after a user stop; saved work is recoverable through explicit Resume. |
-| [ ] | Reboot during an unfinished batch | Reopen; completed files and queue remain, and Resume completes correctly. |
-| [ ] | History / file opening | Correct counts and failures; individual files and destination open. Retry one/all failed files, Download again and Remove behave as described in the handbook. |
-| [ ] | Skip existing / all unsupported | Existing files are not overwritten. An all-skipped batch does not claim that new files were saved. |
-| [ ] | Guide and layout | Hide/replay the guide; test landscape and 200% text. Buttons remain reachable, scrolling works and explanations are readable. |
-| [ ] | Motion and accessibility | Check normal and disabled/reduced animations; TalkBack labels/focus and progress are understandable. Record jank or dropped taps on the actual phone. |
+## Optional direct Drive access
 
-On the PC, compare each original and the phone's downloaded copy (copied back over USB) with `Get-FileHash -Algorithm SHA256 'path-to-file'`. Matching filenames/sizes alone do not establish matching contents.
+Preview Android OAuth registration and tester eligibility are unverified. Record sign-in, consent and transfer separately. Continue picker checks even if Google access is blocked.
 
-## Recovery and longer checks
+- [ ] Confirm the Android OAuth client matches `com.abhranil.stashd.preview` and its signing SHA-1. Verify the intended personal Google account is an allowed tester.
+- [ ] Tap **Google Drive → Continue with Google**. Cancel sign-in and decline separate read-only consent. Check picker access remains available. Retry and verify the correct account and scope.
+- [ ] On Home, open **Browse My Drive** without a link and confirm the correct account’s files appear. Separately open an authorized folder link. Test nested browsing, mixed selection, overlapping shortcuts and whole-folder download. Compare final files independently.
+- [ ] Revoke the grant in [Google account connections](https://myaccount.google.com/connections) and test reauthorization. Sign out or switch accounts. Verify recent listings disappear, history remains and Drive work requires valid access.
 
-- [ ] Revoke Stashd's Google grant in Google account connections, then Resume and reapprove. Do not send tokens or passwords.
-- [ ] Sign out/switch account: old recent folders disappear; local files/history remain; paused work requires access through the selected account.
-- [ ] Revoke/lose the destination grant. Restore the original folder and Resume; separately test choosing a different folder for unfinished files.
-- [ ] Test insufficient space with disposable files; free space and recover. Resolve pending cleanup through Help.
-- [ ] Test a multi-GB file and a large/deep folder; record throughput, battery impact and any unexplained stall. Check removable storage only if you intend to use it.
-- [ ] Check that an update over a paused same-key installation resumes correctly. If this was a first install, record this check as **Not tested**, not Pass.
+## Manual sync
 
-## Return the results
+Repeat these checks with an Android picker folder and an authorized Drive folder.
 
-For each failure: app version; phone and Android/OS build; numbered reproduction steps; expected/actual behavior; network/storage conditions; screenshot or recording with private details removed; **Help → Export diagnostic summary** if available. Include whether files/history were preserved and whether retry recovered.
+- [ ] Finish the initial copy. Open **History → Sync to device**, cancel and check no batch started.
+- [ ] Add a nested file, edit one file without changing its size, leave another unchanged and remove one from the source. Choose **Sync to device → Sync now**. Compare the new file and numbered revision with their sources. Verify all earlier copies remain intact.
+- [ ] Repeat without edits. Check identical versions are skipped. Edit a local file and verify Drive stays unchanged. Confirm no scheduled or reverse sync runs.
+- [ ] Remove the original History entry while a later picker sync remains. Recheck access, then test a revoked source permission. Record cloud rereads and network use.
 
-Google/domain approvals and signing-key backup are tracked in [PUBLIC-LAUNCH.md](PUBLIC-LAUNCH.md). A successful demo or emulator run does not complete these phone checks.
+## Recovery and usability
+
+- [ ] Exercise Pause and immediate Resume, Cancel after a completed file, and a same-key update while paused. Check retained bytes, completed files, unfinished cleanup and final hashes.
+- [ ] Test Wi-Fi loss, reconnect, metered networks, screen lock, app switching, swipe-away, system Stop, force-stop and reboot. Check an explicit user stop requires manual recovery. Record battery restrictions before changing settings.
+- [ ] Deny notifications and check in-app controls. Then allow notifications and test their actions, including opening an older batch. Test individual retry, retry all, repeat and removal in History.
+- [ ] Revoke destination access. Restore the original folder, then separately try another folder. Test low space and cleanup recovery. For multi-GB files and deep trees record throughput, stalls and storage use.
+- [ ] Test 200% text, landscape, TalkBack focus, progress announcements, guide replay and reduced motion. Verify controls stay reachable and legible.
+
+Report reproduction steps, expected and observed results, network conditions and whether files survived. Use **Help → Export diagnostic summary** if useful. Remove private file names, links, account information and credentials before sharing evidence.

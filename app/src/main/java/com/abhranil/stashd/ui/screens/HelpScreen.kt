@@ -26,7 +26,7 @@ import javax.inject.Inject
 
 private val guideTitles = listOf("Start with a folder link", "Open or select", "Review your selection", "Choose a home for your files", "You're in control", "Find your saved files")
 private val guideDetails = listOf(
-    "In Google Drive, open a folder's menu and copy its link. Paste it below. Only files your Google account can access can be downloaded.",
+    "Open My Drive, or paste a folder link from Google Drive. Only files your Google account can access can be downloaded.",
     "Tap a folder name to look inside. Tick its checkbox to select it. Selecting a folder includes its subfolders; nothing downloads yet.",
     "Your selection is ready. Tap Review download to choose a destination and check options. Clear removes the selection, not your Drive files.",
     "Choose a writable folder on this phone. Stashd saves independent copies there; later Drive changes do not update them automatically.",
@@ -112,22 +112,36 @@ fun HelpScreen(onBack: () -> Unit, vm: HelpViewModel = hiltViewModel()) {
     Scaffold(topBar = { StashdTopBar("Your Stashd guide", onBack = onBack) }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("Keep what matters, within reach.", style = MaterialTheme.typography.headlineMedium)
-            Text("Stashd downloads selected Google Drive files and folders to your phone. Your Drive originals stay unchanged. This is a download tool, not automatic sync or a complete Drive backup.")
-            GuideCard(page)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { page-- }, enabled = page > 0) { Text("Back") }
-                Button(onClick = { if (page < 5) page++ else { vm.restartGuide(); onBack() } }) { Text(if (page < 5) "Next" else "Use the guide") }
-                TextButton(onClick = onBack) { Text("Skip") }
+            Text("Choose Files or Folder, then pick a separate destination and tap Start download. Open the Android picker’s menu to find connected storage apps. A provider may offer files only.")
+            val pickerOnly = com.abhranil.stashd.BuildConfig.BUILD_TYPE == "preview" && com.abhranil.stashd.data.drive.DriveMode.useFake
+            Text("To check for changes, open History, choose Sync to device and confirm Sync now. Stashd checks the selection once, skips matching content and keeps changed files as numbered copies. Files shared temporarily from other apps cannot sync.")
+            if (com.abhranil.stashd.BuildConfig.BUILD_TYPE == "preview") {
+                Text("In another app, share a file or send a copy to Stashd Preview. Check the selection and destination, then start. Keep Stashd open. Shared access can expire and the sender may need to share again.")
+                Text("Use Open a Drive link to review a link before opening it in Drive or your browser. Shared file addresses stay in memory.")
+                if (!pickerOnly) Text("Choose Google Drive and Continue with Google to browse My Drive or open a folder link here. Preview requires an eligible account and a registered Android client.")
+            }
+            if (!pickerOnly) {
+                GuideCard(page)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { page-- }, enabled = page > 0) { Text("Back") }
+                    Button(onClick = { if (page < 5) page++ else { vm.restartGuide(); onBack() } }) { Text(if (page < 5) "Next" else "Use the guide") }
+                    TextButton(onClick = onBack) { Text("Skip") }
+                }
             }
             HorizontalDivider()
             Text("Privacy & permissions", style = MaterialTheme.typography.titleLarge)
-            Text("Google account: identifies which account to use. Drive authorization is separate and read-only. Google grants access across Drive, while Stashd downloads only what you select.")
+            Text("Android picker downloads use read access to the selected files or folder, including subfolders. Remove the last corresponding History record to release source-only access. A provider may restart a paused file from the beginning.")
+            if (!pickerOnly) Text("Google account: identifies which account to use. Drive authorization is separate and read-only. Google grants access across Drive, while Stashd downloads only what you select.")
             Text("Destination folder: Android's folder picker grants read/write access inside your chosen folder. Stashd creates files, resumes temporary .stashdpart files, renames completed downloads and deletes its unfinished files when cancelled.")
             Text("Notifications: optional progress and Pause/Cancel controls. If declined, return to Downloads for controls. You can change this in Android Settings → Apps → Stashd → Notifications.")
             Text("Background work: Android manages transfers and network constraints. An unmetered-only download waits for a suitable connection. Reopen Stashd after a system stop and use Resume when offered.")
-            Text("On this phone: account email, recent folder metadata, saved selections and download history are stored locally. Drive tokens remain in memory; Google Play services manages its authorization grant. Stashd has no developer-run upload or analytics server.")
-            Text("Signing out clears account access and cached folder listings; downloads and history remain. Uninstalling or clearing app data removes history and queue. Android app backup is disabled; files in your chosen destination remain separate.")
-            TextButton(onClick = { openLink("https://myaccount.google.com/connections") }) { Text("Manage Google account access") }
+            if (pickerOnly) {
+                Text("History and picker locations are stored on this phone. Shared file addresses are held in memory. Notifications can show file names. A cloud destination may sync your files. Stashd has no upload or analytics server. Clearing app data removes the queue and history. Your saved copies stay in the destination.")
+            } else {
+                Text("On this phone: account email, recent folder metadata, saved selections and download history are stored locally. Drive tokens remain in memory; Google Play services manages its authorization grant. Stashd has no developer-run upload or analytics server.")
+                Text("Signing out clears account access and cached folder listings; downloads and history remain. Uninstalling or clearing app data removes history and queue. Android app backup is disabled; files in your chosen destination remain separate.")
+                TextButton(onClick = { openLink("https://myaccount.google.com/connections") }) { Text("Manage Google account access") }
+            }
             Text("Current limits", style = MaterialTheme.typography.titleLarge)
             Text("Google Docs/Sheets/Slides export and empty-directory copying are not supported. One batch and one file run at a time. Skip existing uses name and size, not content verification. Files may be skipped if their owner blocks downloads.")
             Text("Storage recovery", style = MaterialTheme.typography.titleLarge)
@@ -136,7 +150,9 @@ fun HelpScreen(onBack: () -> Unit, vm: HelpViewModel = hiltViewModel()) {
             OutlinedButton(onClick = vm::cleanup) { Text("Retry unfinished-file cleanup") }
             vm.cleanupMessage?.let { Text(it) }
             Text("Updates & support", style = MaterialTheme.typography.titleLarge)
+            if (com.abhranil.stashd.BuildConfig.BUILD_TYPE == "preview") Text("The preview installs separately and uses a debug certificate. Its history and permissions are separate from Stashd.")
             Text("Install updates over the existing app using the same release signing key. Do not uninstall to update if you need to keep history. Include the app version and Android version when reporting a problem; do not post private folder links or account tokens.")
+            if (com.abhranil.stashd.BuildConfig.BUILD_TYPE == "preview") TextButton(onClick = { openLink("https://abhranilp1998.github.io/stasHD/") }) { Text("Preview guide and privacy") }
             TextButton(onClick = { openLink("https://github.com/abhranilp1998/stasHD/releases") }) { Text("GitHub releases") }
             TextButton(onClick = { openLink("https://github.com/abhranilp1998/stasHD/issues") }) { Text("Report a problem") }
             OutlinedButton(onClick = { export.launch("stashd-diagnostics.json") }) { Text("Export diagnostic summary") }

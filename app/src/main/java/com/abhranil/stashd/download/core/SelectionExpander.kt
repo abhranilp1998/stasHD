@@ -90,9 +90,9 @@ class SelectionExpander(private val drive: DriveRepository) {
             val viaHere = via || item.isShortcut
             when {
                 item.isGoogleDoc -> skipped += SkippedFile(item.name, dirs, SkipReason.GOOGLE_DOC, sourceKey, item.targetId)
-                !item.canDownload -> skipped += SkippedFile(item.name, dirs, SkipReason.CANNOT_DOWNLOAD, sourceKey, item.targetId)
+                !item.isShortcut && !item.canDownload -> skipped += SkippedFile(item.name, dirs, SkipReason.CANNOT_DOWNLOAD, sourceKey, item.targetId)
                 else -> {
-                    // A shortcut doesn't carry its target's size/md5: ask once.
+                    // A shortcut's own download flag, size and checksum do not describe its target.
                     val target = if (item.isShortcut) drive.fileMetadata(item.targetId, item.targetResourceKey) else item
                     if (target.isGoogleDoc) { skipped += SkippedFile(item.name, dirs, SkipReason.GOOGLE_DOC, sourceKey, item.targetId); return }
                     if (!target.canDownload) { skipped += SkippedFile(item.name, dirs, SkipReason.CANNOT_DOWNLOAD, sourceKey, item.targetId); return }
@@ -140,7 +140,11 @@ class SelectionExpander(private val drive: DriveRepository) {
         val winners = candidates.groupBy { it.file.fileId }.values
             .map { group -> group.minWith(compareBy<Candidate>({ it.file.viaShortcut }, { it.depth }, { it.order })) }
             .sortedBy { it.order }
-        val duplicates = candidates.size - winners.size
+        // Room stores one outcome per target, including unsupported and owner-blocked files.
+        // A downloadable occurrence wins if permissions changed between the pick and expansion.
+        val seen = winners.mapTo(HashSet()) { it.file.fileId }
+        val uniqueSkipped = skipped.filter { seen.add(it.fileId) }
+        val duplicates = candidates.size + skipped.size - winners.size - uniqueSkipped.size
 
         // Sanitize + per-directory unique names (case-insensitive), stable in listing order.
         val files = winners.map { c ->
@@ -150,6 +154,6 @@ class SelectionExpander(private val drive: DriveRepository) {
             used += name
             c.file.copy(dirSegments = dirs, name = name)
         }
-        return ExpansionResult(files, skipped, duplicates, scanned)
+        return ExpansionResult(files, uniqueSkipped, duplicates, scanned)
     }
 }

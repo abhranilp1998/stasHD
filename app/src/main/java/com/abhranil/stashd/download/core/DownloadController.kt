@@ -6,11 +6,20 @@ import com.abhranil.stashd.data.db.BatchState
 import com.abhranil.stashd.data.db.DownloadBatchEntity
 import com.abhranil.stashd.data.db.DownloadDao
 import com.abhranil.stashd.data.db.PauseReason
+import com.abhranil.stashd.data.drive.SHARE_ID_PREFIX
+import com.abhranil.stashd.data.drive.SHARE_ROOT_ID
+import com.abhranil.stashd.data.drive.SYNC_PREFIX
+import com.abhranil.stashd.data.drive.isDeviceSync
+import com.abhranil.stashd.data.drive.isPickerSource
+import com.abhranil.stashd.data.drive.overlapsSavedSelection
+import com.abhranil.stashd.data.drive.OVERLAPPING_DESTINATION
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
 /** Hands a batch to the OS. UIDT on Android 14+, WorkManager otherwise; both end up in [BatchRunner.run]. */
@@ -80,6 +89,14 @@ class DownloadController(
     suspend fun create(req: NewBatch): Long {
         transitions.withLock {
             require(req.picks.isNotEmpty()) { "Nothing selected" }
+            if (req.rootFolderId.isPickerSource()) {
+                require(!overlapsSavedSelection(req.picks.map { it.item.id }, req.destTreeUri)) { OVERLAPPING_DESTINATION }
+            }
+            if (req.rootFolderId == SHARE_ROOT_ID) {
+                require(req.picks.all { it.item.id.startsWith(SHARE_ID_PREFIX) && !it.item.isFolder && !it.item.isShortcut }) {
+                    "Shared files must use temporary source IDs."
+                }
+            }
             val id = dao.createBatch(
                 DownloadBatchEntity(
                     rootFolderId = req.rootFolderId, rootName = req.rootName, destTreeUri = req.destTreeUri,
@@ -121,8 +138,8 @@ class DownloadController(
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { destinations.open(treeUri).checkAccess() }
             if (batch.destTreeUri != treeUri) {
                 registry.stop(batchId)
-                deletePartials(batch)
                 dao.replaceDestination(batchId, treeUri)
+                cleanupPendingUnlocked()
             }
         }
     }
@@ -131,11 +148,13 @@ class DownloadController(
         transitions.withLock {
             val b = dao.batchOnce(batchId) ?: return
             if (!b.state.isActive) return
-            if (dao.cancelActiveBatch(batchId, clock()) == 0) return
-            registry.stop(batchId)
-            scheduler.unschedule(batchId)
-            deletePartials(b)
-            dao.cancelOpenTasks(batchId)
+            // Once Cancel commits, the runner must stop even if the initiating screen goes away.
+            withContext(NonCancellable) {
+                if (dao.cancelActiveBatch(batchId, clock()) == 0) return@withContext
+                registry.stop(batchId)
+                scheduler.unschedule(batchId)
+            }
+            cleanupPendingUnlocked()
         }
     }
 
@@ -143,7 +162,7 @@ class DownloadController(
     suspend fun retryFailed(batchId: Long) {
         transitions.withLock {
             val b = dao.batchOnce(batchId) ?: return
-            if (b.state != BatchState.COMPLETED_WITH_ERRORS) return
+            if (b.state != BatchState.COMPLETED_WITH_ERRORS || b.rootFolderId == SHARE_ROOT_ID) return
             if (!dao.activateRetry(batchId)) return
             scheduleSafely(batchId)
         }
@@ -154,7 +173,7 @@ class DownloadController(
         transitions.withLock {
             val t = dao.task(taskId) ?: return
             val b = dao.batchOnce(t.batchId) ?: return
-            if (b.state != BatchState.COMPLETED_WITH_ERRORS) return
+            if (b.state != BatchState.COMPLETED_WITH_ERRORS || b.rootFolderId == SHARE_ROOT_ID) return
             if (!dao.activateRetry(b.id, taskId)) return
             scheduleSafely(b.id)
         }
@@ -164,14 +183,23 @@ class DownloadController(
      * History: "Download again" for a cancelled or failed batch. Same picks, same destination, as a NEW batch
      * with skip-existing on, so files that already finished aren't downloaded twice. Returns the new batch id.
      */
-    suspend fun restart(batchId: Long): Long? {
+    suspend fun restart(batchId: Long): Long? = repeatBatch(batchId, sync = false)
+
+    /** One explicit, additive pass. Re-expand the original selections and compare actual content. */
+    suspend fun syncToDevice(batchId: Long): Long? = repeatBatch(batchId, sync = true)
+
+    private suspend fun repeatBatch(batchId: Long, sync: Boolean): Long? {
         transitions.withLock {
             val b = dao.batchOnce(batchId) ?: return null
-            if (b.state.isActive) return null
+            if (b.state.isActive || b.rootFolderId == SHARE_ROOT_ID) return null
             val items = dao.items(batchId)
-            if (items.isEmpty()) return null
+            if (items.isEmpty() || items.any { it.nodeId.startsWith(SHARE_ID_PREFIX) }) return null
+            if (b.rootFolderId.isPickerSource()) {
+                require(!overlapsSavedSelection(items.map { it.nodeId }, b.destTreeUri)) { OVERLAPPING_DESTINATION }
+            }
+            val root = if (sync && !b.rootFolderId.isDeviceSync()) SYNC_PREFIX + b.rootFolderId else b.rootFolderId
             val id = dao.createBatch(
-                b.copy(id = 0, state = BatchState.EXPANDING, pauseReason = null, message = null, skipExisting = true,
+                b.copy(id = 0, rootFolderId = root, state = BatchState.EXPANDING, pauseReason = null, message = null, skipExisting = true,
                     totalBytes = 0, totalFiles = 0, skippedFiles = 0, duplicatesRemoved = 0, createdAt = clock(), startedAt = null, finishedAt = null),
                 items.map { it.copy(id = 0, batchId = 0) },
             )
@@ -184,7 +212,7 @@ class DownloadController(
     suspend fun forget(batchId: Long) = transitions.withLock {
         val b = dao.batchOnce(batchId) ?: return@withLock
         check(!b.state.isActive) { "Finish or cancel this download first." }
-        deletePartials(b)
+        dao.queuePartialCleanup(batchId)
         cleanupPendingUnlocked()
         check(dao.pendingCleanup().none { it.id.startsWith("$batchId:") }) { "Some unfinished files could not be removed. Restore folder access and retry cleanup in Help before removing this record." }
         dao.deleteFinishedBatch(batchId)
@@ -198,14 +226,6 @@ class DownloadController(
             }
             throw e
         }
-    }
-
-    private suspend fun deletePartials(b: DownloadBatchEntity) {
-        for (t in dao.tasksWithPartials(b.id)) {
-            dao.saveCleanup(com.abhranil.stashd.data.db.PendingCleanupEntity(
-                id = "${b.id}:${t.id}", treeUri = b.destTreeUri, dirSegments = t.dirSegments, tempName = t.tempName!!))
-        }
-        cleanupPendingUnlocked()
     }
 
     /** Durable backlog survives cancellation, destination replacement and process death. */

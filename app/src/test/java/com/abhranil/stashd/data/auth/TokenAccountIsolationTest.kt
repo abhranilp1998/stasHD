@@ -1,10 +1,16 @@
 package com.abhranil.stashd.data.auth
 
+import android.app.Activity
 import android.content.Intent
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.Status
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
+import java.io.IOException
 
 /** P1: switching Google accounts in the same process must never hand out the previous account's token. */
 class TokenAccountIsolationTest {
@@ -14,11 +20,15 @@ class TokenAccountIsolationTest {
 
     /** Issues a distinct token per account, like AuthorizationClient bound to setAccount(). */
     private class PerAccountBackend : AuthorizationBackend {
-        val authorizeCalls = mutableListOf<String?>()
+        val authorizeCalls = mutableListOf<String>()
         val cleared = mutableListOf<String>()
-        private val serial = HashMap<String?, Int>()
-        override suspend fun authorize(scope: String, accountEmail: String?): AuthGrant {
+        var failure: ApiException? = null
+        var grant: AuthGrant? = null
+        private val serial = HashMap<String, Int>()
+        override suspend fun authorize(scope: String, accountEmail: String): AuthGrant {
             authorizeCalls += accountEmail
+            failure?.let { throw it }
+            grant?.let { return it }
             val n = (serial[accountEmail] ?: 0) + 1
             serial[accountEmail] = n
             return AuthGrant("token-$accountEmail-$n", listOf(DRIVE_READONLY_SCOPE))
@@ -65,11 +75,35 @@ class TokenAccountIsolationTest {
         assertEquals(2, backend.authorizeCalls.size)
     }
 
-    @Test fun signOutForgetsToken() = runTest {
+    @Test fun signedOutWorkCannotAuthorizeAnUnselectedAccount() = runTest {
         val a = provider.token()
         provider.forget()
         account.current = null
-        assertEquals("token-null-1", provider.token())
+        try { provider.token(); fail() } catch (_: NeedsConsentException) {}
+        assertEquals(listOf("a@example.com"), backend.authorizeCalls)
         assertEquals(listOf(a), backend.cleared)
+    }
+
+    @Test fun missingOrBlankTokenIsNeverCached() = runTest {
+        for (token in listOf(null, "", "  ")) {
+            backend.grant = AuthGrant(token, listOf(DRIVE_READONLY_SCOPE))
+            try { provider.token(); fail() } catch (_: NeedsConsentException) {}
+        }
+        backend.grant = null
+        assertEquals("token-a@example.com-1", provider.token())
+    }
+
+    @Test fun playServicesNetworkFailureCanRetryAndAuthFailureRequiresConsent() = runTest {
+        backend.failure = ApiException(Status(7, "Network error"))
+        try { provider.token(); fail() } catch (_: IOException) {}
+        backend.failure = ApiException(Status(4, "Sign in required"))
+        try { provider.token(); fail() } catch (_: NeedsConsentException) {}
+        backend.failure = null
+        assertEquals("token-a@example.com-1", provider.token())
+    }
+
+    @Test fun successfulResultWithMissingIntentCannotGrantAccess() {
+        assertTrue(provider.completeConsent(Activity.RESULT_OK, null) is ConsentResult.Denied)
+        assertEquals(ConsentResult.Cancelled, provider.completeConsent(Activity.RESULT_CANCELED, null))
     }
 }

@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -51,6 +52,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.abhranil.stashd.data.db.ActiveBatchExists
 import com.abhranil.stashd.data.db.BatchState
+import com.abhranil.stashd.data.drive.SHARE_ROOT_ID
+import com.abhranil.stashd.data.drive.isDeviceSync
+import com.abhranil.stashd.data.drive.SHARE_ID_PREFIX
 import com.abhranil.stashd.data.db.BatchSummary
 import com.abhranil.stashd.data.db.DownloadDao
 import com.abhranil.stashd.data.db.FailureReason
@@ -79,6 +83,7 @@ import javax.inject.Inject
 class HistoryViewModel @Inject constructor(
     private val dao: DownloadDao,
     private val controller: DownloadController,
+    private val pickerGrants: com.abhranil.stashd.data.drive.PickerGrants,
 ) : ViewModel() {
     val batches: StateFlow<List<BatchSummary>?> = dao.historySummaries().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
@@ -101,9 +106,12 @@ class HistoryViewModel @Inject constructor(
         val task = dao.task(taskId) ?: return@act null
         controller.retryFile(taskId); task.batchId
     }
+    fun sync(batchId: Long, onStarted: (Long) -> Unit) = act(onStarted) {
+        controller.syncToDevice(batchId) ?: error("Select the source again to start a new sync.")
+    }
     fun downloadAgain(batchId: Long, onStarted: (Long) -> Unit) = act(onStarted) { controller.restart(batchId) }
     fun forget(batchId: Long) = viewModelScope.launch {
-        try { controller.forget(batchId) } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        try { controller.forget(batchId); pickerGrants.prune() } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) { _message.value = e.message ?: "Could not remove this record." }
     }
 }
@@ -150,6 +158,15 @@ fun HistoryScreen(onBack: () -> Unit, onOpenDownloads: (Long) -> Unit = {}, vm: 
 @Composable
 private fun BatchCard(s: BatchSummary, vm: HistoryViewModel, onOpenDownloads: (Long) -> Unit) {
     val b = s.batch
+    var confirmSync by rememberSaveable(b.id) { mutableStateOf(false) }
+    if (confirmSync) androidx.compose.material3.AlertDialog(onDismissRequest = { confirmSync = false },
+        title = { Text("Sync to device?") },
+        text = {
+            val destination = android.net.Uri.decode(b.destTreeUri).substringAfter("/tree/").replaceFirst("primary:", "Internal storage / ")
+            Text("Check “${b.rootName}” once and save new files to $destination. Changed files get numbered copies. Existing files stay in place.\n\nChecking content may use data. Stashd never writes back to the source. A cloud destination may upload copies.")
+        },
+        confirmButton = { Button(onClick = { confirmSync = false; vm.sync(b.id, onOpenDownloads) }) { Text("Sync now") } },
+        dismissButton = { TextButton(onClick = { confirmSync = false }) { Text("Cancel") } })
     var confirmRemoval by remember { mutableStateOf(false) }
     if (confirmRemoval) androidx.compose.material3.AlertDialog(onDismissRequest = { confirmRemoval = false },
         title = { Text("Remove this download?") },
@@ -169,31 +186,41 @@ private fun BatchCard(s: BatchSummary, vm: HistoryViewModel, onOpenDownloads: (L
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(b.rootName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${stateLabel(b.state)} \u00b7 ${timeLabel(b.createdAt)}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text((if (b.rootFolderId.isDeviceSync()) "Sync · " else "") + "${stateLabel(b.state)} \u00b7 ${timeLabel(b.createdAt)}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (hasProblems) Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, if (expanded) "Hide files" else "Show files")
         }
         Text(summaryLine(s), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         b.message?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error) }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        val shared = b.rootFolderId == SHARE_ROOT_ID
+        if (shared && !b.state.isActive) Text("To copy again, share the files from the original app.",
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        // The completed files stay available even after a newer download becomes active.
+        // Let actions wrap on narrow screens and at large font scales.
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (!shared && !b.state.isActive) {
+                Button(onClick = { confirmSync = true }) { Text("Sync to device") }
+            }
+            if (!b.state.isActive && s.doneFiles > 0) {
+                OutlinedButton(onClick = { onOpenDownloads(b.id) }) { Text("View saved files") }
+            }
             when (b.state) {
-                BatchState.COMPLETED_WITH_ERRORS -> if (s.failedFiles > 0) Button(
+                BatchState.COMPLETED_WITH_ERRORS -> if (!shared && s.failedFiles > 0) Button(
                     onClick = { vm.retryFailed(b.id, onOpenDownloads) },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
                 ) { Icon(Icons.Rounded.Refresh, null); Spacer(Modifier.width(6.dp)); Text("Retry ${s.failedFiles} failed") }
-                BatchState.COMPLETED, BatchState.CANCELLED, BatchState.FAILED -> OutlinedButton(onClick = { vm.downloadAgain(b.id, onOpenDownloads) }) {
+                BatchState.CANCELLED, BatchState.FAILED -> if (!shared) OutlinedButton(onClick = { vm.downloadAgain(b.id, onOpenDownloads) }) {
                     Icon(Icons.Rounded.Refresh, null); Spacer(Modifier.width(6.dp)); Text("Download again")
                 }
                 else -> if (b.state.isActive) OutlinedButton(onClick = { onOpenDownloads(b.id) }) { Text("Open Downloads") }
             }
-            Spacer(Modifier.weight(1f))
             if (!b.state.isActive) TextButton(onClick = { confirmRemoval = true }) { Text("Remove") }
         }
 
         if (expanded) {
             val problems by remember(b.id) { vm.problems(b.id) }.collectAsState(initial = emptyList())
-            problems.forEach { t -> ProblemRow(t, canRetry = b.state == BatchState.COMPLETED_WITH_ERRORS, onRetry = { vm.retryFile(t.id, onOpenDownloads) }) }
+            problems.forEach { t -> ProblemRow(t, canRetry = !shared && b.state == BatchState.COMPLETED_WITH_ERRORS, onRetry = { vm.retryFile(t.id, onOpenDownloads) }) }
         }
     }
 }
@@ -243,8 +270,10 @@ internal fun stateLabel(s: BatchState) = when (s) {
 }
 
 internal fun summaryLine(s: BatchSummary): String = buildList {
-    val total = if (s.batch.totalFiles > 0) s.batch.totalFiles else s.taskCount
-    add("${s.doneFiles} of $total files")
+    // An existing file can be skipped after expansion. Match the live Downloads denominator.
+    val total = if (s.taskCount > 0) s.taskCount - s.skippedTasks else s.batch.totalFiles
+    if (s.batch.rootFolderId.isDeviceSync()) add("${s.doneFiles} saved")
+    else add("${s.doneFiles} of $total files")
     add(formatBytes(s.doneBytes))
     if (s.failedFiles > 0) add("${s.failedFiles} failed")
     if (s.skippedTasks > 0) add("${s.skippedTasks} skipped")
@@ -254,7 +283,23 @@ internal fun summaryLine(s: BatchSummary): String = buildList {
 internal fun isRetryable(r: FailureReason?) = r != FailureReason.GOOGLE_DOC && r != FailureReason.CANNOT_DOWNLOAD && r != FailureReason.EXISTS
 
 internal fun reasonText(t: FileTaskEntity): String {
-    val why = when (t.errorReason) {
+    if (t.fileId.startsWith(SHARE_ID_PREFIX)) return when (t.errorReason) {
+        FailureReason.EXISTS -> "Already in the folder (skipped)"
+        FailureReason.CHECKSUM -> "File verification failed. Share the file again."
+        FailureReason.GOOGLE_DOC, FailureReason.CANNOT_DOWNLOAD -> "Export a copy in the source app first."
+        else -> "Shared access has expired or the copy failed. Share the file again."
+    }
+    val fromPicker = t.fileId.startsWith("content://")
+    val why = if (fromPicker) when (t.errorReason) {
+        FailureReason.FORBIDDEN, FailureReason.NOT_FOUND, FailureReason.AUTH ->
+            "Source access lost. Choose the file or folder again with the Android file picker."
+        FailureReason.CANNOT_DOWNLOAD, FailureReason.GOOGLE_DOC ->
+            "The provider cannot supply this file directly. Export a copy in the source app first."
+        FailureReason.CHECKSUM -> "File verification failed. Retry copies the file again."
+        FailureReason.RETRIES_EXHAUSTED -> "The file provider kept failing. Check the source app and try again."
+        FailureReason.EXISTS -> "Already on the phone (skipped)"
+        FailureReason.OTHER, null -> "Could not copy this file. Check that the source app can open it."
+    } else when (t.errorReason) {
         FailureReason.NOT_FOUND -> "Not found, or this account can't open it any more"
         FailureReason.CANNOT_DOWNLOAD -> "The owner turned off downloads (or Drive flagged the file)"
         FailureReason.GOOGLE_DOC -> "Google Docs/Sheets/Slides need export (not supported yet)"
@@ -265,9 +310,11 @@ internal fun reasonText(t: FileTaskEntity): String {
         FailureReason.EXISTS -> "Already on the phone (skipped)"
         FailureReason.OTHER, null -> "Something went wrong"
     }
-    val progress = if (t.errorReason != FailureReason.CHECKSUM && t.state == TaskState.FAILED && t.bytesDone > 0 && (t.size ?: 0) > 0)
-        " \u00b7 ${formatBytes(t.bytesDone)} of ${formatBytes(t.size!!)} kept; retry resumes" else ""
-    return why + progress
+    val size = t.size ?: return why
+    if (t.errorReason == FailureReason.CHECKSUM || t.state != TaskState.FAILED ||
+        t.tempName == null || t.bytesDone <= 0 || size <= 0) return why
+    val retry = if (fromPicker) "Retry may restart the file if the provider cannot resume." else "Retry resumes."
+    return "$why · ${formatBytes(t.bytesDone)} of ${formatBytes(size)} kept. $retry"
 }
 
 private val timeFmt = DateTimeFormatter.ofPattern("HH:mm")

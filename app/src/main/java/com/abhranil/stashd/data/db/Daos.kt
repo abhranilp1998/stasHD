@@ -5,6 +5,8 @@ import androidx.room.Insert
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Upsert
+import com.abhranil.stashd.data.drive.PICKER_ROOT_ID
+import com.abhranil.stashd.data.drive.SYNC_PICKER_ROOT_ID
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -95,14 +97,41 @@ interface DownloadDao {
     @Query("DELETE FROM browser_draft WHERE updatedAt < :before") suspend fun pruneDrafts(before: Long)
     @Query("UPDATE file_task SET checksumAttempts = checksumAttempts + :checksum, serverAttempts = serverAttempts + :server, networkAttempts = networkAttempts + :network WHERE id = :id")
     suspend fun countFailure(id: Long, checksum: Int, server: Int, network: Int)
-    @Query("DELETE FROM pending_cleanup WHERE id LIKE :prefix") suspend fun abandonCleanup(prefix: String)
+    @Query("UPDATE file_task SET finalName = NULL, tempName = NULL, bytesDone = 0, md5State = NULL, verifiedBytes = NULL, verifiedMd5 = NULL WHERE batchId = :batchId AND tempName IS NOT NULL AND state NOT IN ('DONE','SKIPPED')")
+    suspend fun clearPartialClaims(batchId: Long)
+
+    /** Move ownership of each abandoned path to cleanup before the task can reuse it in another tree. */
+    @Transaction
+    suspend fun queuePartialCleanup(batchId: Long) {
+        val batch = batchOnce(batchId) ?: return
+        check(!batch.state.isActive || batch.state == BatchState.PAUSED)
+        for (task in tasksWithPartials(batchId)) {
+            val tempName = checkNotNull(task.tempName)
+            // A task can leave unfinished files in multiple inaccessible destinations.
+            saveCleanup(PendingCleanupEntity(
+                id = "$batchId:${task.id}:${batch.destTreeUri}:$tempName", treeUri = batch.destTreeUri,
+                dirSegments = task.dirSegments, tempName = tempName,
+            ))
+        }
+        clearPartialClaims(batchId)
+    }
+
+    // Older releases kept the claim on a failed task while a failed History removal was pending.
+    @Query("""
+        DELETE FROM pending_cleanup WHERE EXISTS (
+            SELECT 1 FROM file_task t JOIN download_batch b ON t.batchId = b.id
+            WHERE t.batchId = :batchId AND t.state = 'QUEUED' AND pending_cleanup.id = b.id || ':' || t.id
+            AND pending_cleanup.treeUri = b.destTreeUri AND pending_cleanup.tempName = t.tempName
+        )
+    """)
+    suspend fun reclaimLegacyPartials(batchId: Long)
     @Transaction
     suspend fun activateRetry(batchId: Long, taskId: Long? = null): Boolean {
         if (batchOnce(batchId)?.state != BatchState.COMPLETED_WITH_ERRORS) return false
         activeBatchId()?.let { throw ActiveBatchExists(it) }
         val changed = if (taskId == null) requeueFailed(batchId) else requeueOneFailed(taskId)
         if (changed == 0) return false
-        abandonCleanup("$batchId:%")
+        reclaimLegacyPartials(batchId)
         setBatchState(batchId, BatchState.QUEUED)
         return true
     }
@@ -122,6 +151,7 @@ interface DownloadDao {
     @Transaction
     suspend fun replaceDestination(batchId: Long, uri: String) {
         check(batchOnce(batchId)?.state == BatchState.PAUSED) { "Pause the download before changing its folder." }
+        queuePartialCleanup(batchId)
         resetUnfinishedForDestination(batchId)
         updateDestination(batchId, uri)
     }
@@ -159,6 +189,8 @@ interface DownloadDao {
     @Query("DELETE FROM download_batch WHERE id = :batchId AND state NOT IN ('EXPANDING','QUEUED','RUNNING','PAUSED')")
     suspend fun deleteFinishedBatch(batchId: Long): Int
     @Query("SELECT * FROM download_item WHERE batchId = :batchId ORDER BY sortOrder") suspend fun items(batchId: Long): List<DownloadItemEntity>
+    @Query("SELECT DISTINCT i.nodeId FROM download_item i JOIN download_batch b ON i.batchId = b.id WHERE b.rootFolderId IN ('$PICKER_ROOT_ID', '$SYNC_PICKER_ROOT_ID')")
+    suspend fun pickerSourceIds(): List<String>
 
     @Query("SELECT * FROM file_task WHERE batchId = :batchId AND state IN ('QUEUED','RUNNING') ORDER BY id")
     suspend fun runnableTasks(batchId: Long): List<FileTaskEntity>
@@ -182,26 +214,26 @@ interface DownloadDao {
     )
     fun totals(batchId: Long): Flow<BatchTotals>
 
-    @Query("UPDATE file_task SET bytesDone = :bytes WHERE id = :taskId") suspend fun setBytes(taskId: Long, bytes: Long)
-    @Query("UPDATE file_task SET finalName = :finalName, tempName = :tempName WHERE id = :taskId")
-    suspend fun claimNames(taskId: Long, finalName: String, tempName: String)
-    @Query("UPDATE file_task SET finalName = :finalName, tempName = :tempName, verifiedBytes = :bytes, verifiedMd5 = :md5 WHERE id = :taskId")
+    @Query("UPDATE file_task SET bytesDone = :bytes WHERE id = :taskId AND state != 'CANCELLED'") suspend fun setBytes(taskId: Long, bytes: Long)
+    @Query("UPDATE file_task SET finalName = :finalName, tempName = :tempName WHERE id = :taskId AND state != 'CANCELLED'")
+    suspend fun claimNames(taskId: Long, finalName: String, tempName: String): Int
+    @Query("UPDATE file_task SET finalName = :finalName, tempName = :tempName, verifiedBytes = :bytes, verifiedMd5 = :md5 WHERE id = :taskId AND state != 'CANCELLED'")
     suspend fun prepareFinalization(taskId: Long, finalName: String, tempName: String, bytes: Long, md5: String)
     @Query("UPDATE file_task SET md5State = :state WHERE id = :taskId") suspend fun saveMd5State(taskId: Long, state: String?)
     @Query("UPDATE file_task SET size = :size, md5 = :md5, modifiedTime = :modified, bytesDone = 0, md5State = NULL, verifiedBytes = NULL, verifiedMd5 = NULL WHERE id = :taskId")
     suspend fun remoteChanged(taskId: Long, size: Long?, md5: String?, modified: Long)
-    @Query("UPDATE file_task SET state = 'RUNNING', startedAt = COALESCE(startedAt, :now) WHERE id = :taskId")
+    @Query("UPDATE file_task SET state = 'RUNNING', startedAt = COALESCE(startedAt, :now) WHERE id = :taskId AND state != 'CANCELLED'")
     suspend fun markRunning(taskId: Long, now: Long)
     /** A failed attempt (retryable); the message is kept so the UI can show "retrying: ...". */
     @Query("UPDATE file_task SET attempts = attempts + 1, errorMessage = :message WHERE id = :taskId")
     suspend fun recordAttempt(taskId: Long, message: String?)
-    @Query("UPDATE file_task SET state = 'QUEUED' WHERE id = :taskId") suspend fun requeue(taskId: Long)
+    @Query("UPDATE file_task SET state = 'QUEUED' WHERE id = :taskId AND state != 'CANCELLED'") suspend fun requeue(taskId: Long)
     @Query("UPDATE file_task SET state = 'QUEUED' WHERE batchId = :batchId AND state = 'RUNNING'") suspend fun requeueRunning(batchId: Long)
-    @Query("UPDATE file_task SET state = 'DONE', finalName = :finalName, finalUri = :uri, bytesDone = :bytes, finishedAt = :now, errorReason = NULL, errorMessage = NULL WHERE id = :taskId")
+    @Query("UPDATE file_task SET state = 'DONE', finalName = :finalName, finalUri = :uri, size = :bytes, bytesDone = :bytes, finishedAt = :now, errorReason = NULL, errorMessage = NULL WHERE id = :taskId")
     suspend fun markDone(taskId: Long, finalName: String, uri: String, bytes: Long, now: Long)
-    @Query("UPDATE file_task SET state = 'SKIPPED', errorReason = :reason, errorMessage = :message, finishedAt = :now WHERE id = :taskId")
-    suspend fun markSkipped(taskId: Long, reason: FailureReason, message: String?, now: Long)
-    @Query("UPDATE file_task SET state = 'FAILED', errorReason = :reason, errorMessage = :message, finishedAt = :now WHERE id = :taskId")
+    @Query("UPDATE file_task SET state = 'SKIPPED', finalName = COALESCE(:matchedName, finalName), errorReason = :reason, errorMessage = :message, finishedAt = :now WHERE id = :taskId")
+    suspend fun markSkipped(taskId: Long, reason: FailureReason, message: String?, now: Long, matchedName: String? = null)
+    @Query("UPDATE file_task SET state = 'FAILED', errorReason = :reason, errorMessage = :message, finishedAt = :now WHERE id = :taskId AND state != 'CANCELLED'")
     suspend fun markFailed(taskId: Long, reason: FailureReason, message: String?, now: Long)
     @Query("UPDATE file_task SET state = 'CANCELLED', tempName = NULL, bytesDone = 0, md5State = NULL WHERE batchId = :batchId AND state NOT IN ('DONE','SKIPPED','FAILED')")
     suspend fun cancelOpenTasks(batchId: Long)
@@ -218,7 +250,16 @@ interface DownloadDao {
     @Query("UPDATE download_batch SET state = 'QUEUED' WHERE id = :batchId AND state = 'RUNNING'")
     suspend fun requeueInterruptedBatch(batchId: Long): Int
     @Query("UPDATE download_batch SET state = 'CANCELLED', pauseReason = NULL, message = NULL, finishedAt = :at WHERE id = :batchId AND state IN ('EXPANDING','QUEUED','RUNNING','PAUSED')")
-    suspend fun cancelActiveBatch(batchId: Long, at: Long): Int
+    suspend fun markCancelled(batchId: Long, at: Long): Int
+
+    /** A process stop after acknowledging Cancel must leave the pending paths recoverable in Help. */
+    @Transaction
+    suspend fun cancelActiveBatch(batchId: Long, at: Long): Int {
+        if (markCancelled(batchId, at) == 0) return 0
+        queuePartialCleanup(batchId)
+        cancelOpenTasks(batchId)
+        return 1
+    }
     @Query("UPDATE download_batch SET state = :state, pauseReason = NULL, message = :message, finishedAt = :at WHERE id = :batchId")
     suspend fun finishBatch(batchId: Long, state: BatchState, message: String?, at: Long)
     @Query("UPDATE download_batch SET startedAt = COALESCE(startedAt, :now) WHERE id = :batchId") suspend fun markStarted(batchId: Long, now: Long)

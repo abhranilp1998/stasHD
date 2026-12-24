@@ -52,6 +52,28 @@ class IncompleteListingTest {
         assertEquals(201, cache.stored["ROOT"]!!.second.size)
     }
 
+    @Test fun continueDoesNotForgetEarlierIncompleteSearchEvenWhenEveryEarlierPageWasEmpty() {
+        drive.pages["ROOT"] = List(200) { emptyList<com.abhranil.stashd.data.drive.DriveItem>() } + listOf(listOf(file("last")))
+        drive.incompletePages["ROOT"] = setOf(2)
+        val vm = vm()
+        val first = vm.state.value.content as FolderContent.Loaded
+        assertEquals(0, first.items.size)
+        assertEquals("p200", first.incomplete?.nextPageToken)
+        vm.continueListing()
+        val last = vm.state.value.content as FolderContent.Loaded
+        assertEquals(listOf(file("last")), last.items)
+        assertEquals(Incomplete(Incomplete.Reason.DRIVE_INCOMPLETE_SEARCH, null), last.incomplete)
+        assertNull(cache.stored["ROOT"])
+    }
+
+    @Test fun overlappingPagesHaveOneRowPerDriveIdAndKeepTheLatestMetadata() {
+        drive.pages["ROOT"] = listOf(listOf(file("a"), file("b")), listOf(file("b", 1024), file("c")))
+        val vm = vm()
+        val expected = listOf(file("a"), file("b", 1024), file("c"))
+        assertEquals(expected, vm.state.value.items)
+        assertEquals(expected, cache.stored["ROOT"]!!.second)
+    }
+
     @Test fun incompleteSearchIsShownAndNotCached() {
         drive.pages["ROOT"] = listOf(listOf(file("a")), listOf(file("b")))
         drive.incompletePages["ROOT"] = setOf(1)

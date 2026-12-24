@@ -77,6 +77,8 @@ data class Incomplete(val reason: Reason, val nextPageToken: String?) {
 /** A picked file or folder, remembered with where it was picked so it survives navigating elsewhere. */
 data class Selection(val item: DriveItem, val path: List<Crumb>)
 
+data class DownloadStartError(val message: String, val activeBatchId: Long? = null)
+
 data class BrowserUiState(
     val stack: List<Crumb>,
     val content: FolderContent = FolderContent.Loading(),
@@ -257,15 +259,15 @@ class BrowserViewModel @Inject constructor(
     fun continueListing() {
         val s = _state.value
         val c = s.content as? FolderContent.Loaded ?: return
-        val token = c.incomplete?.nextPageToken ?: return retry()
-        load(s.current, resume = c.items to token)
+        if (c.incomplete?.nextPageToken == null) return retry()
+        load(s.current, resume = c)
     }
 
-    private fun load(crumb: Crumb, resume: Pair<List<DriveItem>, String>? = null, refresh: Boolean = false) {
+    private fun load(crumb: Crumb, resume: FolderContent.Loaded? = null, refresh: Boolean = false) {
         loadJob?.cancel()
         _state.update { it.copy(refreshing = refresh) }
         if (resume == null && !refresh) listed[crumb.id]?.let { setContent(crumb, FolderContent.Loaded(it)); return }
-        if (!refresh) setContent(crumb, FolderContent.Loading(resume?.first?.size ?: 0))
+        if (!refresh) setContent(crumb, FolderContent.Loading(resume?.items?.size ?: 0))
         val gen = ++loadGeneration
         loadJob = viewModelScope.launch {
             try { listInto(crumb, resume, refresh) } finally {
@@ -292,19 +294,22 @@ class BrowserViewModel @Inject constructor(
         }
     }
 
-    private suspend fun listInto(crumb: Crumb, resume: Pair<List<DriveItem>, String>?, refresh: Boolean) {
+    private suspend fun listInto(crumb: Crumb, resume: FolderContent.Loaded?, refresh: Boolean) {
             try {
-                val items = ArrayList<DriveItem>(resume?.first.orEmpty())
-                var token: String? = resume?.second
-                var incompleteSearch = false
+                // Pages can overlap while the folder changes. Use one Compose row per Drive id,
+                // keeping distinct shortcuts and refreshing the metadata of repeated items.
+                val byId = resume?.items.orEmpty().associateByTo(linkedMapOf(), DriveItem::id)
+                var token = resume?.incomplete?.nextPageToken
+                var incompleteSearch = resume?.incomplete?.reason == Incomplete.Reason.DRIVE_INCOMPLETE_SEARCH
                 var pages = 0
                 do {
-                    val page = pageWithBackoff(crumb, token, items.size, quiet = refresh)
-                    items += page.items
+                    val page = pageWithBackoff(crumb, token, byId.size, quiet = refresh)
+                    page.items.associateByTo(byId, DriveItem::id)
                     incompleteSearch = incompleteSearch || page.incompleteSearch
                     token = page.nextPageToken
-                    if (token != null && !refresh) setContent(crumb, FolderContent.Loading(items.size))
+                    if (token != null && !refresh) setContent(crumb, FolderContent.Loading(byId.size))
                 } while (token != null && ++pages < DriveRepository.MAX_PAGES)
+                val items = byId.values.toList()
                 val listing = FolderListing(items, token, incompleteSearch)
                 if (listing.isComplete) {
                     listed[crumb.id] = items
@@ -312,7 +317,7 @@ class BrowserViewModel @Inject constructor(
                     runCatching { cache.storeListing(null, crumb.id, crumb.resourceKey, items) }
                 } else {
                     // Visible, not cached, not remembered as complete.
-                    val reason = if (token != null) Incomplete.Reason.PAGE_LIMIT else Incomplete.Reason.DRIVE_INCOMPLETE_SEARCH
+                    val reason = if (incompleteSearch) Incomplete.Reason.DRIVE_INCOMPLETE_SEARCH else Incomplete.Reason.PAGE_LIMIT
                     setContent(crumb, FolderContent.Loaded(items, incomplete = Incomplete(reason, token)))
                 }
             } catch (e: CancellationException) {
@@ -350,8 +355,10 @@ class BrowserViewModel @Inject constructor(
     fun setKeepStructure(v: Boolean) = viewModelScope.launch { settingsStore?.setKeepStructure(v) }
     fun setSkipExisting(v: Boolean) = viewModelScope.launch { settingsStore?.setSkipExisting(v) }
 
-    private val _startError = MutableStateFlow<String?>(null)
-    val startError: StateFlow<String?> = _startError.asStateFlow()
+    private val _startError = MutableStateFlow<DownloadStartError?>(null)
+    val startError = _startError.asStateFlow()
+    private val _starting = MutableStateFlow(false)
+    val starting = _starting.asStateFlow()
 
     /** Selections as batch picks: parent names from the linked root (excluded) down to where each was picked. */
     fun picks(): List<PickedItem> = _state.value.selected.values.map { sel ->
@@ -359,29 +366,35 @@ class BrowserViewModel @Inject constructor(
     }
 
     /** "Start download" (covers "Download this folder" too: it's just a selection). One active batch at a time. */
-    fun startDownload(onStarted: () -> Unit) {
+    fun startDownload(onStarted: (Long) -> Unit) {
         val c = controller ?: return
         val s = settings.value
-        val dest = s.lastDestTreeUri ?: run { _startError.value = "Choose a folder to save to first."; return }
+        val dest = s.lastDestTreeUri ?: return reportStartError("Choose a folder to save to first.")
         val picks = picks().ifEmpty { return }
+        if (!_starting.compareAndSet(false, true)) return
+        clearStartError()
         viewModelScope.launch {
             try {
-                c.create(NewBatch(root.id, root.name, picks, dest, s.keepStructure, s.wifiOnly, s.skipExisting))
-                _startError.value = null
+                val id = c.create(NewBatch(root.id, root.name, picks, dest, s.keepStructure, s.wifiOnly, s.skipExisting))
                 clearSelection()
-                onStarted()
+                onStarted(id)
             } catch (e: CancellationException) { throw e
             } catch (e: ActiveBatchExists) {
-                _startError.value = "Another download is still active. Finish or cancel it on the Downloads screen first."
+                _startError.value = DownloadStartError(
+                    "Finish or cancel the active download first. Return here with Back to keep this selection.",
+                    e.batchId,
+                )
             } catch (_: Exception) {
-                _startError.value = "Could not start the download. Check folder access and try again."
+                reportStartError("Could not start the download. Check Downloads for interrupted work before trying again.")
+            } finally {
+                _starting.value = false
             }
         }
     }
 
     fun markNotificationsAsked() = viewModelScope.launch { settingsStore?.markNotificationsAsked() }
     fun dismissGuide() = viewModelScope.launch { settingsStore?.setGuideStep(6) }
-    fun reportStartError(message: String) { _startError.value = message }
+    fun reportStartError(message: String) { _startError.value = DownloadStartError(message) }
     fun clearStartError() { _startError.value = null }
 
     companion object {

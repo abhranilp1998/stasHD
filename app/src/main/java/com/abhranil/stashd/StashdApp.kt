@@ -18,6 +18,7 @@ class StashdApp : Application(), Configuration.Provider {
     @Inject lateinit var workerFactory: HiltWorkerFactory
     @Inject lateinit var notifier: DownloadNotifier
     @Inject lateinit var recovery: javax.inject.Provider<DownloadStartupRecovery>
+    @Inject lateinit var pickerGrants: javax.inject.Provider<com.abhranil.stashd.data.drive.PickerGrants>
     @Inject @ApplicationScope lateinit var appScope: CoroutineScope
 
     override val workManagerConfiguration: Configuration
@@ -31,6 +32,8 @@ class StashdApp : Application(), Configuration.Provider {
         super.onCreate()
         notifier.ensureChannel()
         appScope.launch {
+            runCatching { pickerGrants.get().prune() }
+                .onFailure { Log.w("Stashd/Recovery", "Picker cleanup deferred") }
             runCatching { recovery.get().recover() }
                 .onFailure { Log.w("Stashd/Recovery", "Recovery failed: ${it.javaClass.simpleName}") }
         }

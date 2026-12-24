@@ -64,6 +64,15 @@ class MediaDownloadTest {
         try { repo.openDownload("file123", null, 400); fail() } catch (_: DriveError.RangeMismatch) {}
     }
 
+    @Test fun inconsistentRangeCannotBeAppendedEvenWithCorrectStart() = runTest {
+        for (range in listOf("bytes 400-399/1000", "bytes 400-999/999", "bytes 400-998/1000")) {
+            server.enqueue(MockResponse().setResponseCode(206).setHeader("Content-Range", range).setBody(slice(400)))
+            try {
+                repo.openDownload("file123", null, 400).use { fail("Accepted $range") }
+            } catch (e: DriveError.RangeMismatch) { assertEquals(range, e.got) }
+        }
+    }
+
     @Test fun serverIgnoringRangeReturnsOffsetZero() = runTest {
         server.enqueue(MockResponse().setBody(slice(0)))
         repo.openDownload("file123", null, 400).use { assertEquals(0L, it.offset) }

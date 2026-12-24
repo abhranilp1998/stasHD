@@ -1,56 +1,56 @@
-# Stashd handbook — 0.4.0-rc.2
+# Stashd Preview for Android · 0.4.0-rc.4
 
-Stashd saves selected Google Drive files and folders to your Android phone. It creates local copies and leaves Drive originals unchanged. It is not automatic sync or a complete Drive backup.
+Save files and folders to your phone, then check for updates whenever you choose. Android’s picker is the default. Google sign-in is optional.
 
 ## Install or update
 
-1. On your phone, open [GitHub Releases](https://github.com/abhranilp1998/stasHD/releases/tag/v0.4.0-rc.2) and download **Stashd-v0.4.0-rc.2.apk**. This candidate has version code **6**.
-2. Open the APK. If Android asks, permit installation from the browser/file manager you used. Install over your existing release to keep history and the queue.
-3. If Android reports a conflicting package/signature, stop before uninstalling. Grok's debug APK may use another signing key; uninstalling or clearing app data loses its history and queue. Shared downloaded files are separate.
+1. On Android 8 or newer, open the [preview release](https://github.com/abhranilp1998/stasHD/releases/tag/v0.4.0-rc.4-preview) and download the APK. This prerelease uses a debug certificate for testing.
+2. Open the download and tap **Install** or **Update**. Android may ask you to allow installs from that browser or file manager. You can disable this permission afterward.
+3. Update over rc.3 Preview to keep History. The [permanently signed rc.2](https://github.com/abhranilp1998/stasHD/releases/tag/v0.4.0-rc.2) has a separate installation and queue. If Android reports a signature conflict, keep the existing app installed and report the issue.
 
-Android 8 or newer is required. Real sign-in uses Google Play services and a Google account allowed by the OAuth project's current access settings. **Stashd Demo** is a separate package with generated files and no Google sign-in; it does not test real Drive authorization.
+## Save a copy
 
-## First download
+1. Tap **Files** for one or more files. Open the picker menu to find connected providers such as Google Drive. Tap **Folder** for a folder with its subfolders where supported.
+2. Tap **Choose destination**. Choose a separate writable folder beside the source. Avoid its parent, which can put copies back inside the source. Try **Documents/Stashd** if Android disables a storage root. For a local copy, choose device storage. A cloud destination can send copies to its own service.
+3. Tap **Start download**. Check **Downloads** for progress and controls. Open **History** to view saved files, skips and failures.
 
-1. Tap **Continue with Google**, choose your personal account, and approve read-only Drive access. If you cancel, tap Continue to try again.
-2. In Google Drive, copy the link to a folder you can access. Paste it into Stashd and open it.
-3. Tap folder names to browse; tick checkboxes to select. **Download this whole folder** includes its descendants. Nothing downloads until you confirm.
-4. Tap **Review download**, then choose a local destination such as **Downloads/Stashd**. Create a subfolder if Android disables selecting the storage or Downloads root. See [Android's folder-picker restrictions](https://developer.android.com/training/data-storage/shared/documents-files#access-restrictions_1).
-5. Review the options: **Keep folder structure** preserves paths; **Unmetered networks only** waits for a suitable connection; **Skip files already on phone** matches name and size, not file contents.
-6. Tap **Start download**. You can decline notifications and use the Downloads screen for controls. When finished, check completed/failed/skipped counts, then use **Open destination folder** or an individual **Open** button.
+**Unmetered networks only** waits for a suitable network. Leave it off for offline local copies. **Skip matching names and sizes** can miss edits that keep the original file size.
 
-The contextual guide can be hidden. Replay it from **Help and permissions → Use the guide** after reaching the guide's last step.
+## Sync to device
 
-## Permissions explained
+1. In **History**, find a finished picker or Drive download. Tap **Sync to device**, then **Sync now**. Keep the original source accessible and allow space for new versions.
+2. Check the new batch in **Downloads**. Stashd rescans selected folders and rechecks selected files. It compares content, skips matches, adds new files and saves changes as numbered copies. Removing a source file leaves saved copies in place.
 
-| Access | Purpose |
-|---|---|
-| Google account | Identifies the account used for Drive. |
-| Read-only Drive | Google grants read access across Drive; Stashd downloads only your selections. It cannot edit or delete Drive originals. |
-| Chosen destination folder | Lets Stashd write local files, verify/resume partials, rename completed files and remove its unfinished files. |
-| Notifications | Optional progress and Pause/Cancel controls. Android also manages background transfer jobs. |
+Each sync runs once. Stashd never schedules future checks, copies local edits back or uploads through the Drive API. Sync and Resume may reread whole files and use network data. Use sync for same-size edits. When restarting a failed or cancelled download, **Download again** can skip matches by name and size alone.
 
-Account email, recent-folder metadata, selections and history stay on the phone. Drive tokens are held in memory; Google Play services manages its authorization grant. Stashd has no developer-run upload or analytics server.
+## Share files or open a link
+
+- **Files from another app.** Choose up to 100 files and tap **Share** or **Send a copy** where offered. Select **Stashd Preview**, review the files and destination, then tap **Start download**. Keep Stashd open. Transfers can use the current network. If temporary access expires, cancel the active share and share again. Temporary shares cannot be synced or repeated from History.
+- **Drive link.** Paste or share a drive.google.com file or folder link. Choose **Open in Drive or browser** and share the files back or use **Files**. To browse a folder in Stashd, try the optional sign-in below. Opening a link alone starts no download.
+
+## Optional Google Drive access
+
+The preview requires a matching Android OAuth client registration, Google Play services and an eligible tester account. Preview registration and account eligibility remain unverified. If sign-in fails or you decline, return to **Files** or **Folder**.
+
+1. Tap **Google Drive → Continue with Google**. Choose your account and review the separate permission to read and download files across Drive. Stashd uses it to browse folders and copy or sync your selections.
+2. On Home, tap **Browse My Drive** to browse without a link, or paste a folder link your account can access. Tap folder names to browse, tick checkboxes to select, or use **Download this whole folder**.
+3. Tap **Review download**, choose the destination and review the options. **Keep folder structure** preserves paths. Tap **Start download** to confirm.
 
 ## Controls and recovery
 
-| Action or situation | What happens / what to do |
+| Situation | What to do |
 |---|---|
-| **Pause → Resume** | Keeps partial files and continues them. Resume checks existing bytes first; a large partial can take time before network progress appears. |
-| **Cancel** | Keeps completed files and removes unfinished partials where storage permits. Failed cleanup remains available in Help. |
-| Network loss / unmetered-only wait | Keep the app installed; Android reschedules eligible work when the required connection returns. |
-| Android Stop / reboot / interrupted work | Reopen Stashd, read the status and tap **Resume** when offered. A user stop must not silently restart work. |
-| Drive consent expired or revoked | Tap **Resume**, approve the Google request, and continue. If asked, sign in first. |
-| Destination access lost | Use **Choose folder**. Choosing the original folder retains partials; another destination restarts unfinished files. Completed files remain at their original location. |
-| Storage full | Free space, then Resume. |
-| History retry | Retry one/all failed files. **Download again** creates a new batch and skips existing name-and-size matches. |
-| Remove from History | Removes the record, not completed downloaded files. Outstanding cleanup must be resolved first. |
-| Sign out / switch account | Pauses active work and clears account access/cached listings. Files and history remain. The new account must be able to access the same sources before resuming. |
+| Pause or system stop | Reopen **Downloads** and tap **Resume**. Partial files are kept. Checking them can take time, and a file may need to restart. |
+| Cancel | Completed files stay. If unfinished files remain, restore folder access and retry cleanup in Help. |
+| Storage full or folder access lost | Free space or choose the original folder again to retain partials. A different destination restarts unfinished files. |
+| Network or Google access interrupted | Restore the connection. If asked, sign in or renew consent before resuming. |
+| Failed picker or Drive files | Retry one or all failed files in History. |
+| Sign out | Active Drive work pauses. Stashd clears the selected account, cached token and listings. History and files remain. Revoke the grant separately in [Google account connections](https://myaccount.google.com/connections). |
 
-## Limits and support
+## Privacy and support
 
-One batch and one file run at a time. Google Docs/Sheets/Slides export and empty-directory copying are unsupported; review skipped reasons in History. A name-and-size match is not checksum verification. There is no queue/history backup or automatic sync. Uninstalling or clearing app data loses the queue/history.
+Stashd stores the selected email, recent folder metadata, selections and history locally. It keeps access tokens in memory. Optional notifications can show file names. There is no developer-run backend. Removing the last related History entry releases picker source-only permissions. Destination permissions are separate. Clearing app data or uninstalling loses the queue and history. Saved copies remain in the destination. [Privacy policy](https://abhranilp1998.github.io/stasHD/privacy.html)
 
-Use **Help → Export diagnostic summary** for a redacted JSON report. It excludes emails, filenames, folder links and tokens. Report problems through [GitHub Issues](https://github.com/abhranilp1998/stasHD/issues), including version, phone/Android version, steps and expected versus actual behavior. Crop private details from screenshots.
+One batch and one file run at a time. Empty folders are skipped. Export Google Docs, Sheets or Slides in the original app first.
 
-For testing, follow [the phone checklist](PHONE-TEST-CHECKLIST.md). Public OAuth verification, public support/domain details, signing backup and physical-phone acceptance remain separate [owner tasks](PUBLIC-LAUNCH.md).
+Use **Help → Export diagnostic summary** for version details, counts and states. Report problems through [GitHub Issues](https://github.com/abhranilp1998/stasHD/issues). Include the app version, Android version and steps to reproduce. Omit private files, links, account details and tokens.

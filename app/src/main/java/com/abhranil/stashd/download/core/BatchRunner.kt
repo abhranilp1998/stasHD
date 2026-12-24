@@ -9,10 +9,17 @@ import com.abhranil.stashd.data.db.FailureReason
 import com.abhranil.stashd.data.db.FileTaskEntity
 import com.abhranil.stashd.data.db.PauseReason
 import com.abhranil.stashd.data.db.TaskState
+import com.abhranil.stashd.data.drive.DriveError
 import com.abhranil.stashd.data.drive.DriveItem
 import com.abhranil.stashd.data.drive.DriveRepository
+import com.abhranil.stashd.data.drive.SHARE_ROOT_ID
 import com.abhranil.stashd.data.drive.ShortcutTarget
+import com.abhranil.stashd.data.drive.isDeviceSync
+import com.abhranil.stashd.data.drive.isPickerSource
+import com.abhranil.stashd.data.drive.overlapsSavedSelection
+import com.abhranil.stashd.data.drive.OVERLAPPING_DESTINATION
 import com.abhranil.stashd.download.storage.Destination
+import com.abhranil.stashd.download.storage.StorageError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -71,6 +78,11 @@ class BatchRunner(
         val batch = dao.batchOnce(batchId) ?: return RunResult.NotRunnable
         if (!batch.state.isActive || batch.state == BatchState.PAUSED) return RunResult.NotRunnable
         try {
+            // A pre-update batch can already have a plan and resume without visiting the picker.
+            if (batch.rootFolderId.isPickerSource() &&
+                overlapsSavedSelection(dao.items(batchId).map { it.nodeId }, batch.destTreeUri)) {
+                return failBatch(batchId, OVERLAPPING_DESTINATION)
+            }
             // EXPANDING, or resumed before the plan was ever saved (pause/kill during expansion).
             if (batch.state == BatchState.EXPANDING || dao.tasks(batchId).isEmpty()) {
                 expand(batch, onProgress)?.let { return it }
@@ -93,10 +105,11 @@ class BatchRunner(
     // ---- Expansion -------------------------------------------------------------------------------------------
 
     private suspend fun expand(batch: DownloadBatchEntity, onProgress: suspend (BatchProgress) -> Unit): RunResult? {
-        val picks = dao.items(batch.id).map { it.toPick() }
+        val saved = dao.items(batch.id).map { it.toPick() }
         var failures = 0
         while (true) {
             try {
+                val picks = if (batch.rootFolderId.isDeviceSync()) saved.map { refreshSyncPick(it) } else saved
                 val result = SelectionExpander(drive).expand(picks, batch.keepStructure) { folders, files ->
                     onProgress(BatchProgress(batch.id, BatchProgress.Phase.EXPANDING, 0, 0, 0, files, null, folders))
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
@@ -140,11 +153,36 @@ class BatchRunner(
         }
     }
 
+    /** Fresh folder listings come from expansion. Direct picks also need current names and flags. */
+    private suspend fun refreshSyncPick(pick: PickedItem): PickedItem {
+        val item = pick.item
+        if (item.isFolder || item.isShortcut) return pick
+        val current = try {
+            drive.fileMetadata(item.id, item.resourceKey)
+        } catch (_: DriveError.NotFound) {
+            return pick // Normal per-file handling records the loss without aborting unrelated picks.
+        } catch (_: DriveError.Forbidden) {
+            return pick
+        }
+        if (current.id != item.id || current.isFolder || current.isShortcut)
+            throw DriveError.BadRequest("A selected file changed type. Choose it again to continue.")
+        return pick.copy(item = current.copy(resourceKey = current.resourceKey ?: item.resourceKey))
+    }
+
     // ---- Files -----------------------------------------------------------------------------------------------
 
     private suspend fun downloadAll(batch: DownloadBatchEntity, onProgress: suspend (BatchProgress) -> Unit): RunResult {
         val dest = destinations.open(batch.destTreeUri)
+        val sync = batch.rootFolderId.isDeviceSync()
+        val reserved = mutableMapOf<List<String>, MutableSet<String>>()
+        fun reserve(path: List<String>, name: String) { reserved.getOrPut(path) { mutableSetOf() } += name }
+        dao.pendingCleanup().filter { it.treeUri == batch.destTreeUri }.forEach { reserve(it.dirSegments, it.tempName) }
         val all = dao.tasks(batch.id)
+        // Two distinct source files can have the same name and content. Count each device
+        // copy only once in this pass, including after process death or a failed-file retry.
+        if (sync) all.filter { it.state == TaskState.DONE || it.state == TaskState.SKIPPED }.forEach { task ->
+            task.finalName?.let { reserve(task.dirSegments, it) }
+        }
         val counted = all.filter { it.state != TaskState.SKIPPED }
         var totalBytes = counted.sumOf { it.size ?: 0L }
         var doneBytes = counted.filter { it.state == TaskState.DONE }.sumOf { it.size ?: it.bytesDone }
@@ -168,15 +206,22 @@ class BatchRunner(
                     task = dao.task(task.id) ?: task
                 }) { b -> report(task.finalName ?: task.plannedName, b) }
                 try {
-                    val outcome = downloader.download(task.toJob(batch.skipExisting), dest, listener)
+                    val job = task.toJob(batch.skipExisting).copy(
+                        syncToDevice = sync, reservedNames = reserved[task.dirSegments].orEmpty(),
+                    )
+                    val outcome = downloader.download(job, dest, listener)
                     networkStreak = 0
                     when (outcome) {
                         is FileOutcome.Done -> {
                             dao.markDone(task.id, outcome.finalName, outcome.uri, outcome.bytes, clock())
+                            if (sync) reserve(task.dirSegments, outcome.finalName)
+                            totalBytes += outcome.bytes - (task.size ?: 0L)
                             doneBytes += outcome.bytes; filesDone++
                         }
                         is FileOutcome.SkippedExisting -> {
-                            dao.markSkipped(task.id, FailureReason.EXISTS, "Already in the folder", clock())
+                            dao.markSkipped(task.id, FailureReason.EXISTS, "Already in the folder", clock(),
+                                matchedName = if (sync) outcome.name else null)
+                            if (sync) reserve(task.dirSegments, outcome.name)
                             totalBytes -= task.size ?: 0L; totalFiles--
                         }
                     }
@@ -188,7 +233,10 @@ class BatchRunner(
                 } catch (e: Exception) {
                     listener.last?.let { dao.setBytes(task.id, it) }
                     task = dao.task(task.id) ?: break
-                    val msg = e.message
+                    // A sharing provider's exception may embed a private content URI.
+                    val msg = if (batch.rootFolderId == SHARE_ROOT_ID && e !is StorageError && e !is ChecksumMismatch)
+                        "Couldn’t read a shared file. Share it again from the original app."
+                    else e.message
                     when (val d = policy.classify(e)) {
                         is FailureDecision.Terminal -> {
                             dao.markFailed(task.id, d.reason, msg, clock()); break
@@ -241,7 +289,9 @@ class BatchRunner(
         // durable count is still the best known value. Cancellation must not replace it with zero.
         @Volatile var last: Long? = null
         private var persistedAt = 0L
-        override suspend fun namesClaimed(finalName: String, tempName: String) = dao.claimNames(taskId, finalName, tempName)
+        override suspend fun namesClaimed(finalName: String, tempName: String) {
+            if (dao.claimNames(taskId, finalName, tempName) == 0) throw CancellationException("Task cancelled")
+        }
         override suspend fun remoteChanged(now: RemoteFingerprint) {
             dao.remoteChanged(taskId, now.size, now.md5, now.modifiedTime)
             onChanged(now)

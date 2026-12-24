@@ -10,8 +10,11 @@ import com.abhranil.stashd.download.core.FileJob
 import com.abhranil.stashd.download.core.FileJobListener
 import com.abhranil.stashd.download.core.FileOutcome
 import com.abhranil.stashd.download.core.RemoteFingerprint
+import com.abhranil.stashd.download.storage.DestDir
+import com.abhranil.stashd.download.storage.Destination
 import com.abhranil.stashd.download.storage.FileTreeDestination
 import com.abhranil.stashd.download.storage.StorageError
+import com.abhranil.stashd.testing.BytesDrive
 import com.abhranil.stashd.testing.FakeTokenProvider
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.CompletableDeferred
@@ -39,7 +42,10 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class FileDownloaderTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -174,6 +180,144 @@ class FileDownloaderTest {
         assertArrayEquals(content, File(root, "Album/01 Song.flac").readBytes())
     }
 
+    @Test fun conflicting416DiscardsThePartialEvenIfItMatchesOldMetadata() = runTest {
+        partial(content.size)
+        server.enqueue(meta())
+        server.enqueue(MockResponse().setResponseCode(416).setHeader("Content-Range", "bytes */1500"))
+        server.enqueue(MockResponse().setResponseCode(503))
+        val rec = Recorder()
+        try {
+            downloader.download(job(final = "01 Song.flac", temp = "01 Song.flac.stashdpart"), dest, rec)
+            fail("an inconsistent 416 response was treated as completion")
+        } catch (_: DriveError.Server) {}
+        assertEquals(0L, rec.last)
+        assertFalse(File(root, "Album/01 Song.flac.stashdpart").exists())
+        assertFalse(File(root, "Album/01 Song.flac").exists())
+    }
+
+    @Test fun shortMediaCannotBeFinalizedWhenMetadataHasNoSizeOrChecksum() = runTest {
+        server.enqueue(MockResponse().setResponseCode(206)
+            .setHeader("Content-Range", "bytes 0-999/${content.size}").setBody(Buffer().write(content, 0, 1_000)))
+        val rec = Recorder()
+        try {
+            downloader.download(job(expected = fp.copy(size = null, md5 = null)), dest, rec)
+            fail("a partial media response was treated as the entire file")
+        } catch (_: ChecksumMismatch) {}
+        assertEquals(0L, rec.last)
+        assertFalse(File(root, "Album/01 Song.flac").exists())
+    }
+
+    @Test fun unknownProviderLengthUsesTheActualSavedBytes() = runTest {
+        val unknown = object : Destination by dest {
+            override fun dir(segments: List<String>): DestDir {
+                val dir = dest.dir(segments)
+                return object : DestDir by dir {
+                    override fun size(name: String) = dir.size(name)?.let { 0L }
+                }
+            }
+        }
+        server.enqueue(MockResponse().setChunkedBody(body(), 8_192))
+        val result = downloader.download(job(expected = fp.copy(size = null, md5 = null)), unknown, Recorder())
+        assertEquals(content.size.toLong(), (result as FileOutcome.Done).bytes)
+        assertArrayEquals(content, File(root, "Album/01 Song.flac").readBytes())
+    }
+
+    @Test fun providerCorruptionCannotBePublishedWhenTheSourceHasNoChecksum() = runTest {
+        val corrupt = object : Destination by dest {
+            override fun dir(segments: List<String>) = object : DestDir by dest.dir(segments) {
+                override fun openRead(name: String) = content.reversedArray().inputStream()
+            }
+        }
+        server.enqueue(MockResponse().setBody(body()))
+        try {
+            downloader.download(job(expected = fp.copy(md5 = null)), corrupt, Recorder())
+            fail("the provider returned different bytes")
+        } catch (_: ChecksumMismatch) {}
+        assertFalse(File(root, "Album/01 Song.flac").exists())
+    }
+
+    @Test fun driveChecksumVerifiesBytesSavedByProviderEvenWhenLengthIsCorrect() = runTest {
+        val corrupt = object : Destination by dest {
+            override fun dir(segments: List<String>) = object : DestDir by dest.dir(segments) {
+                override fun openRead(name: String) = content.reversedArray().inputStream()
+            }
+        }
+        server.enqueue(MockResponse().setBody(body()))
+        val rec = Recorder()
+        try {
+            downloader.download(job(), corrupt, rec)
+            fail("the stream matched Drive, but storage returned different bytes")
+        } catch (e: ChecksumMismatch) { assertEquals(md5, e.expected) }
+        assertEquals(0L, rec.last)
+        assertFalse(File(root, "Album/01 Song.flac").exists())
+        assertFalse(File(root, "Album/01 Song.flac.stashdpart").exists())
+    }
+
+    @Test fun resumeWithoutChecksumReadsOneSourceStreamAndOnlyAppendsTheTail() = runTest {
+        val have = 270_001
+        partial(have)
+        val source = BytesDrive().apply { file("root", "file1", "song", content, md5 = null) }
+        val writes = mutableListOf<Boolean>()
+        val tracked = object : Destination by dest {
+            override fun dir(segments: List<String>) = object : DestDir by dest.dir(segments) {
+                override fun openWrite(name: String, append: Boolean) =
+                    dest.dir(segments).openWrite(name, append).also { writes += append }
+            }
+        }
+        val pending = job(expected = fp.copy(md5 = null), final = "01 Song.flac", temp = "01 Song.flac.stashdpart")
+            .copy(refreshOnStart = true)
+        val result = FileDownloader(source).download(pending, tracked, Recorder()) as FileOutcome.Done
+        assertFalse(result.md5Verified)
+        assertEquals(listOf(true), writes)
+        assertEquals(listOf("file1" to 0L), source.opens)
+        assertArrayEquals(content, File(root, "Album/01 Song.flac").readBytes())
+    }
+
+    @Test fun interruptedSourceReplayLeavesTheExistingPrefixIntact() = runTest {
+        val have = 190_001
+        partial(have)
+        val source = BytesDrive().apply {
+            file("root", "file1", "song", content, md5 = null)
+            cutAfter["file1"] = 123L
+        }
+        val rec = Recorder()
+        val pending = job(expected = fp.copy(md5 = null), final = "01 Song.flac", temp = "01 Song.flac.stashdpart")
+        try { FileDownloader(source).download(pending, dest, rec); fail("expected an interrupted read") }
+        catch (_: IOException) {}
+        assertEquals(listOf("file1" to 0L), source.opens)
+        assertEquals(have.toLong(), rec.last)
+        assertArrayEquals(content.copyOf(have), File(root, "Album/01 Song.flac.stashdpart").readBytes())
+        assertFalse(File(root, "Album/01 Song.flac").exists())
+    }
+
+    @Test fun cancellationInterruptsAStalledVerificationAndRetainsThePartial() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val released = CountDownLatch(1)
+        val stalled = object : Destination by dest {
+            override fun dir(segments: List<String>) = object : DestDir by dest.dir(segments) {
+                override fun openRead(name: String) = object : InputStream() {
+                    override fun read(): Int {
+                        entered.complete(Unit)
+                        released.await(10, TimeUnit.SECONDS)
+                        throw IOException("closed")
+                    }
+                    override fun close() = released.countDown()
+                }
+            }
+        }
+        server.enqueue(MockResponse().setBody(body()))
+        val transfer = launch(Dispatchers.IO) { downloader.download(job(), stalled, Recorder()) }
+        try {
+            withTimeout(5_000) { entered.await() }
+            withTimeout(2_000) { transfer.cancelAndJoin() }
+            assertArrayEquals(content, File(root, "Album/01 Song.flac.stashdpart").readBytes())
+            assertFalse(File(root, "Album/01 Song.flac").exists())
+        } finally {
+            released.countDown()
+            transfer.cancelAndJoin()
+        }
+    }
+
     @Test fun md5MismatchDeletesTempAndNeverCreatesFinal() = runTest {
         val corrupt = content.copyOf().also { it[1234] = (it[1234] + 1).toByte() }
         server.enqueue(MockResponse().setBody(Buffer().write(corrupt)))
@@ -222,6 +366,32 @@ class FileDownloaderTest {
         }
         server.enqueue(MockResponse().setBody(body()))
         try { downloader.download(job(), full, Recorder()); fail() } catch (_: StorageError.InsufficientSpace) {}
+    }
+
+    @Test fun disconnectedStorageDuringWritePausesForDestinationRepair() = runTest {
+        val disconnected = object : Destination by dest {
+            override fun dir(segments: List<String>) = object : DestDir by dest.dir(segments) {
+                override fun openWrite(name: String, append: Boolean) = object : java.io.OutputStream() {
+                    override fun write(b: Int) { throw IOException("ENODEV") }
+                }
+            }
+        }
+        server.enqueue(MockResponse().setBody(body()))
+        try { downloader.download(job(), disconnected, Recorder()); fail() } catch (_: StorageError.AccessRevoked) {}
+    }
+
+    @Test fun deferredOutOfSpaceAtCloseDoesNotPublishTheFile() = runTest {
+        val full = object : Destination by dest {
+            override fun dir(segments: List<String>) = object : DestDir by dest.dir(segments) {
+                override fun openWrite(name: String, append: Boolean) = object : java.io.OutputStream() {
+                    override fun write(b: Int) {}
+                    override fun close() { throw IOException("ENOSPC") }
+                }
+            }
+        }
+        server.enqueue(MockResponse().setBody(body()))
+        try { downloader.download(job(), full, Recorder()); fail() } catch (_: StorageError.InsufficientSpace) {}
+        assertFalse(File(root, "Album/01 Song.flac").exists())
     }
 
     @Test fun revokedDestinationFailsFast() = runTest {

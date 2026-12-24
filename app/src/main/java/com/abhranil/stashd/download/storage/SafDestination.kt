@@ -21,7 +21,7 @@ class SafDestination(private val context: Context, private val treeUri: Uri) : D
     private val mappings = context.getSharedPreferences("destination_paths", Context.MODE_PRIVATE)
 
     override fun checkAccess() {
-        val granted = resolver.persistedUriPermissions.any { it.uri == treeUri && it.isWritePermission }
+        val granted = resolver.persistedUriPermissions.any { it.uri == treeUri && it.isReadPermission && it.isWritePermission }
         val root = runCatching { DocumentFile.fromTreeUri(context, treeUri) }.getOrNull()
         if (!granted || root == null || !root.exists() || !root.canWrite()) {
             throw StorageError.AccessRevoked(if (!granted) "permission revoked" else "folder missing")
@@ -65,18 +65,40 @@ class SafDestination(private val context: Context, private val treeUri: Uri) : D
         private fun entries(): MutableMap<String, DocumentFile> =
             cache ?: doc.listFiles().filter { it.name != null }.associateByTo(HashMap()) { it.name!! }.also { cache = it }
 
-        override fun list(): Map<String, Long> = guard { entries().mapValues { it.value.length() } }
+        override fun list(): Map<String, Long> = guard {
+            entries().mapValues { (_, file) ->
+                // Only a known file size can satisfy Skip existing. A folder or missing size must
+                // still reserve the name, including when copying an empty source file.
+                val size = DocumentsContract.Document.COLUMN_SIZE
+                val type = DocumentsContract.Document.COLUMN_MIME_TYPE
+                resolver.query(file.uri, arrayOf(size, type), null, null, null)?.use { row ->
+                    val index = row.getColumnIndex(size)
+                    val mime = row.getColumnIndex(type)
+                    if (!row.moveToFirst() || index < 0 || row.isNull(index) || mime < 0 ||
+                        row.getString(mime) == DocumentsContract.Document.MIME_TYPE_DIR) -1L
+                    else row.getLong(index)
+                } ?: -1L
+            }
+        }
         override fun size(name: String): Long? = guard { entries()[name]?.length() }
+        override fun isFile(name: String): Boolean = guard { entries()[name]?.isFile == true }
         override fun uri(name: String): String? = guard { entries()[name]?.uri?.toString() }
 
         override fun openWrite(name: String, append: Boolean): OutputStream = guard {
-            val f = entries()[name] ?: (doc.createFile("application/octet-stream", name)
+            val existing = entries()[name]
+            val f = existing ?: (doc.createFile("application/octet-stream", name)
                 ?: throw StorageError.AccessRevoked("can't create $name")).also { created ->
                 // Some providers adjust the display name; track what we actually got.
                 entries()[created.name ?: name] = created
                 if (created.name != name) throw IOException("provider renamed $name to ${created.name}")
             }
-            resolver.openOutputStream(f.uri, if (append) "wa" else "wt") ?: throw StorageError.AccessRevoked("can't open $name")
+            // A newly created document is empty and some streaming providers only support "w".
+            val mode = when {
+                append -> "wa"
+                existing != null -> "wt"
+                else -> "w"
+            }
+            resolver.openOutputStream(f.uri, mode) ?: throw StorageError.AccessRevoked("can't open $name")
         }
 
         override fun openRead(name: String): InputStream = guard {
@@ -87,6 +109,8 @@ class SafDestination(private val context: Context, private val treeUri: Uri) : D
         override fun delete(name: String) {
             guard {
                 val file = entries()[name] ?: return@guard
+                // A shared destination can change between leaving the app and retrying cleanup.
+                if (!file.isFile) throw StorageError.AccessRevoked("unfinished file replaced by a folder")
                 if (!file.delete()) throw IOException("Could not remove unfinished file $name")
                 entries().remove(name)
             }
@@ -104,14 +128,12 @@ class SafDestination(private val context: Context, private val treeUri: Uri) : D
         }
     }
 
-    /** SecurityException = grant revoked; ENOSPC = storage full. Everything else stays an IOException. */
+    /** Provider failures need destination recovery, even if they surface as generic I/O exceptions. */
     private inline fun <T> guard(block: () -> T): T = try {
-        block()
-    } catch (e: SecurityException) {
-        throw StorageError.AccessRevoked("permission revoked", e)
+        storageAccess(block)
     } catch (e: IllegalArgumentException) {
         throw StorageError.AccessRevoked("folder no longer exists", e)
-    } catch (e: IOException) {
-        if (e !is StorageError && e.isNoSpace()) throw StorageError.InsufficientSpace(0, availableBytes(), e) else throw e
+    } catch (e: UnsupportedOperationException) {
+        throw StorageError.AccessRevoked("the provider does not support this operation. Choose another folder.", e)
     }
 }
