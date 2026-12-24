@@ -8,6 +8,8 @@ import com.abhranil.stashd.data.db.DownloadDao
 import com.abhranil.stashd.data.db.PauseReason
 import com.abhranil.stashd.data.drive.SHARE_ID_PREFIX
 import com.abhranil.stashd.data.drive.SHARE_ROOT_ID
+import com.abhranil.stashd.data.drive.SYNC_PREFIX
+import com.abhranil.stashd.data.drive.isDeviceSync
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
@@ -175,14 +177,20 @@ class DownloadController(
      * History: "Download again" for a cancelled or failed batch. Same picks, same destination, as a NEW batch
      * with skip-existing on, so files that already finished aren't downloaded twice. Returns the new batch id.
      */
-    suspend fun restart(batchId: Long): Long? {
+    suspend fun restart(batchId: Long): Long? = repeatBatch(batchId, sync = false)
+
+    /** One explicit, additive pass. Re-expand the original selections and compare actual content. */
+    suspend fun syncToDevice(batchId: Long): Long? = repeatBatch(batchId, sync = true)
+
+    private suspend fun repeatBatch(batchId: Long, sync: Boolean): Long? {
         transitions.withLock {
             val b = dao.batchOnce(batchId) ?: return null
             if (b.state.isActive || b.rootFolderId == SHARE_ROOT_ID) return null
             val items = dao.items(batchId)
-            if (items.isEmpty()) return null
+            if (items.isEmpty() || items.any { it.nodeId.startsWith(SHARE_ID_PREFIX) }) return null
+            val root = if (sync && !b.rootFolderId.isDeviceSync()) SYNC_PREFIX + b.rootFolderId else b.rootFolderId
             val id = dao.createBatch(
-                b.copy(id = 0, state = BatchState.EXPANDING, pauseReason = null, message = null, skipExisting = true,
+                b.copy(id = 0, rootFolderId = root, state = BatchState.EXPANDING, pauseReason = null, message = null, skipExisting = true,
                     totalBytes = 0, totalFiles = 0, skippedFiles = 0, duplicatesRemoved = 0, createdAt = clock(), startedAt = null, finishedAt = null),
                 items.map { it.copy(id = 0, batchId = 0) },
             )

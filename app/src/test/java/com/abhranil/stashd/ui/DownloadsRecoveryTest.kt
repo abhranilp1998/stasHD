@@ -178,6 +178,11 @@ class DownloadsRecoveryTest {
         val batch = dao.batchOnce(id)!!.copy(totalFiles = 3)
         val summary = BatchSummary(batch, doneFiles = 2, failedFiles = 0, skippedTasks = 1, doneBytes = 8, taskCount = 3)
         assertEquals("2 of 2 files · 8 B · 1 skipped", summaryLine(summary))
+        val sync = batch.copy(rootFolderId = "sync:picker:documents")
+        assertEquals("2 saved · 8 B · 1 skipped", summaryLine(summary.copy(batch = sync)))
+        assertEquals("0 saved · 0 B · 3 skipped", summaryLine(summary.copy(
+            batch = sync, doneFiles = 0, doneBytes = 0, skippedTasks = 3,
+        )))
     }
 
     @Test fun revokedFolderCannotBeRescheduledWithoutRepair() = runTest {

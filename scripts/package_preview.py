@@ -21,6 +21,8 @@ REPO = "abhranilp1998/stasHD"
 PACKAGE = "com.abhranil.stashd.preview"
 # Public signer of v0.4.0-rc.3-preview. A new debug key cannot update that installation.
 PREVIEW_SHA256 = "e044c94c7435b155825b4bded3159f21536a6f1823cc1a56e1a33fc2c278432b"
+# SHA-256 of the public Web client ID in the pinned permanent-key rc.2 APK.
+WEB_CLIENT_SHA256 = "3e648b7b105b8ecb07580953c0d23f93ce35e3017ac0f08f694da223c0f8fb52"
 GUIDES = ("USER-GUIDE.md", "PHONE-TEST-CHECKLIST.md")
 
 
@@ -79,7 +81,28 @@ def preview_certificate(signature):
     return pems[0] + "\n"
 
 
-def verify_apk(tools, apk, mapping, commit, version, code):
+def expected_client(local_only):
+    value = os.getenv("STASHD_PREVIEW_WEB_CLIENT_ID")
+    if value is None and local_only:
+        return None  # Gradle may opt in through the user's stashd.previewWebClientId property.
+    value = (value or "").strip()
+    require(local_only or value, "Set STASHD_PREVIEW_WEB_CLIENT_ID to package the public preview.")
+    require(not value or hashlib.sha256(value.encode()).hexdigest() == WEB_CLIENT_SHA256,
+            "The preview must use the Stashd rc.2 Web client ID.")
+    return bool(value)
+
+
+def verify_client(dex, expected):
+    ids = {value for data in dex
+           for value in re.findall(rb"[0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com", data)}
+    if ids:
+        require(len(ids) == 1 and hashlib.sha256(next(iter(ids))).hexdigest() == WEB_CLIENT_SHA256,
+                "Unexpected Web client ID in the preview APK.")
+    require(expected is None or bool(ids) == expected, "APK does not match the requested Google Drive configuration.")
+    return bool(ids)
+
+
+def verify_apk(tools, apk, mapping, commit, version, code, expect_client):
     signature = run(tools / "apksigner", "verify", "--verbose", "--print-certs-pem", apk)
     pem = preview_certificate(signature)
     badging = run(tools / "aapt", "dump", "badging", apk)
@@ -98,11 +121,10 @@ def verify_apk(tools, apk, mapping, commit, version, code):
         dex = [archive.read(name) for name in archive.namelist() if name.endswith(".dex")]
         require(any(b'"pg-map-id":"' + map_id[1] + b'"' in data for data in dex),
                 "R8 mapping does not match the preview APK.")
-        require(not any(b".apps.googleusercontent.com" in data for data in dex),
-                "The picker and share preview must omit the OAuth client ID.")
+        configured = verify_client(dex, expect_client)
     run(tools / "zipalign", "-c", "-P", "16", "4", apk)
     print(run(sys.executable, ROOT / "scripts/verify_apk_native.py", apk))
-    return pem
+    return pem, configured
 
 
 def write_assets(folder, info, pem):
@@ -129,6 +151,7 @@ def main():
     parser.add_argument("--local-only", action="store_true",
                         help="Allow uncommitted edits and skip GitHub checks. Never distribute this build.")
     args = parser.parse_args()
+    expect_client = expected_client(args.local_only)
     commit = run("git", "rev-parse", "HEAD")
     dirty = bool(run("git", "status", "--porcelain"))
     require(args.local_only or not dirty, "Commit the reviewed source first or use --local-only.")
@@ -156,11 +179,12 @@ def main():
         mapping = stage / "R8-mapping.txt"
         shutil.copyfile(BUILD / "outputs/apk/preview/app-preview.apk", apk)
         shutil.copyfile(BUILD / "outputs/mapping/preview/mapping.txt", mapping)
-        pem = verify_apk(tools, apk, mapping, commit, version, code)
+        pem, configured = verify_apk(tools, apk, mapping, commit, version, code, expect_client)
         info = dict(version=version, versionCode=code, packageName=PACKAGE, commit=commit,
                     certificateSha256=PREVIEW_SHA256, signer="Android Debug (preview only)",
                     debuggable=False, sourceDirty=dirty, localOnly=args.local_only, androidChecks=ci,
-                    sourceMode="Android document picker and sharing", demo=False,
+                    sourceMode="Android document picker and sharing" + (", optional Google Drive" if configured else ""),
+                    googleDriveConfigured=configured, demo=False,
                     unitTestsPassed=passed, lint=["debug", "preview"])
         expected = write_assets(stage, info, pem)
         require(run("git", "rev-parse", "HEAD") == commit and

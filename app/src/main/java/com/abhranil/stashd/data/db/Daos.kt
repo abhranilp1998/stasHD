@@ -6,6 +6,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Upsert
 import com.abhranil.stashd.data.drive.PICKER_ROOT_ID
+import com.abhranil.stashd.data.drive.SYNC_PICKER_ROOT_ID
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -188,7 +189,7 @@ interface DownloadDao {
     @Query("DELETE FROM download_batch WHERE id = :batchId AND state NOT IN ('EXPANDING','QUEUED','RUNNING','PAUSED')")
     suspend fun deleteFinishedBatch(batchId: Long): Int
     @Query("SELECT * FROM download_item WHERE batchId = :batchId ORDER BY sortOrder") suspend fun items(batchId: Long): List<DownloadItemEntity>
-    @Query("SELECT DISTINCT i.nodeId FROM download_item i JOIN download_batch b ON i.batchId = b.id WHERE b.rootFolderId = '$PICKER_ROOT_ID'")
+    @Query("SELECT DISTINCT i.nodeId FROM download_item i JOIN download_batch b ON i.batchId = b.id WHERE b.rootFolderId IN ('$PICKER_ROOT_ID', '$SYNC_PICKER_ROOT_ID')")
     suspend fun pickerSourceIds(): List<String>
 
     @Query("SELECT * FROM file_task WHERE batchId = :batchId AND state IN ('QUEUED','RUNNING') ORDER BY id")
@@ -230,8 +231,8 @@ interface DownloadDao {
     @Query("UPDATE file_task SET state = 'QUEUED' WHERE batchId = :batchId AND state = 'RUNNING'") suspend fun requeueRunning(batchId: Long)
     @Query("UPDATE file_task SET state = 'DONE', finalName = :finalName, finalUri = :uri, size = :bytes, bytesDone = :bytes, finishedAt = :now, errorReason = NULL, errorMessage = NULL WHERE id = :taskId")
     suspend fun markDone(taskId: Long, finalName: String, uri: String, bytes: Long, now: Long)
-    @Query("UPDATE file_task SET state = 'SKIPPED', errorReason = :reason, errorMessage = :message, finishedAt = :now WHERE id = :taskId")
-    suspend fun markSkipped(taskId: Long, reason: FailureReason, message: String?, now: Long)
+    @Query("UPDATE file_task SET state = 'SKIPPED', finalName = COALESCE(:matchedName, finalName), errorReason = :reason, errorMessage = :message, finishedAt = :now WHERE id = :taskId")
+    suspend fun markSkipped(taskId: Long, reason: FailureReason, message: String?, now: Long, matchedName: String? = null)
     @Query("UPDATE file_task SET state = 'FAILED', errorReason = :reason, errorMessage = :message, finishedAt = :now WHERE id = :taskId AND state != 'CANCELLED'")
     suspend fun markFailed(taskId: Long, reason: FailureReason, message: String?, now: Long)
     @Query("UPDATE file_task SET state = 'CANCELLED', tempName = NULL, bytesDone = 0, md5State = NULL WHERE batchId = :batchId AND state NOT IN ('DONE','SKIPPED','FAILED')")

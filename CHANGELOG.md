@@ -3,7 +3,8 @@
 ## 0.4.0-rc.4
 
 - Accept up to 100 files from the Android Share menu in Stashd Preview. Review the files and destination before starting. Shared file addresses stay in memory and must be shared again after access expires.
-- Open supported Drive links outside the preview on request. The preview omits Google credentials even on a machine configured for the main app.
+- Offer **Google Drive** in explicitly configured previews. Eligible testers can browse **My Drive** or open a Drive folder link after sign-in and separate read-only consent. Preview needs its own Android OAuth client for the preview package and certificate. Supported links can also open in Drive or a browser.
+- Add **History → Sync to device → Sync now** for finished picker and Drive downloads. A single pass compares contents, adds new files and keeps changed versions as numbered copies. Existing copies stay in place. Temporary shares are excluded.
 - Check the saved temporary file against the source before renaming. For sources without a supplied checksum, resume rereads the source prefix and appends the remaining bytes. A corrupt partial triggers a fresh copy.
 - Keep the preview package and signer, increase version code to 8, and verify the seven assets against the exact commit and passing Android checks.
 
@@ -34,7 +35,7 @@
 - Keep public launch gated on owner OAuth/domain verification and physical-phone acceptance.
 
 
-All notable changes, grouped by milestone. Dates are IST (UTC+5:30). Versions are milestone labels; from M3 `versionName` matches (`0.3.0-m3`, versionCode 3). Nothing here has been tested against real Google Drive yet (see [SETUP.md](SETUP.md)).
+Earlier milestones use IST (UTC+5:30). From M3, `versionName` matches the milestone (`0.3.0-m3`, versionCode 3). See [release acceptance](docs/DEPLOY.md) for the latest device and Google checks.
 
 ## [0.3.1-rc.1] – 2026-11-16
 

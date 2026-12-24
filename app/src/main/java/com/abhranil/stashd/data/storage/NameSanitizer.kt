@@ -22,6 +22,12 @@ object NameSanitizer {
         return "$base ($n)$ext"
     }
 
+    /** Only the exact name and the numbered copies produced by [dedupe] in this directory. */
+    internal fun copyNames(name: String): Regex {
+        val (base, ext) = split(name)
+        return Regex(Regex.escape(base) + """(?: \((?:[2-9]|[1-9][0-9]+)\))?""" + Regex.escape(ext))
+    }
+
     /** Cuts the base name (keeping a short extension) so the whole name fits in [maxBytes] UTF-8 bytes. */
     fun truncateUtf8(name: String, maxBytes: Int): String {
         if (name.toByteArray().size <= maxBytes) return name

@@ -30,6 +30,8 @@ interface DestDir {
     /** Existing entries: name → size. */
     fun list(): Map<String, Long>
     fun size(name: String): Long?
+    /** Unknown length and a directory can both appear as -1 in [list]. */
+    fun isFile(name: String): Boolean
     /** URI of an existing file, used to reconcile a rename completed before a process kill. */
     fun uri(name: String): String?
     /** Opens [name] for writing (created if missing); [append] keeps existing bytes. */

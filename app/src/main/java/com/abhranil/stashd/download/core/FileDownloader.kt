@@ -50,6 +50,8 @@ data class FileJob(
     val refreshOnStart: Boolean = false,
     /** A delayed cleanup may still target these names even if the corresponding files have disappeared. */
     val reservedNames: Set<String> = emptySet(),
+    /** A user-requested sync must compare content, including numbered copies saved earlier. */
+    val syncToDevice: Boolean = false,
 )
 
 sealed interface FileOutcome {
@@ -96,9 +98,13 @@ class FileDownloader(
         var finalName = job.finalName
         var tempName = job.tempName
         if (finalName == null || tempName == null) {
-            if (job.refreshOnStart && job.skipExisting) initialFresh = RemoteFingerprint.of(fresh(job))
+            if (job.syncToDevice || (job.refreshOnStart && job.skipExisting)) initialFresh = RemoteFingerprint.of(fresh(job))
             val existing = dir.list()
-            if (job.skipExisting && (initialFresh ?: job.expected).size != null && existing[job.plannedName] == (initialFresh ?: job.expected).size) {
+            if (job.syncToDevice) {
+                matchingCopy(job, dir, existing, checkNotNull(initialFresh))?.let {
+                    return@withContext FileOutcome.SkippedExisting(it)
+                }
+            } else if (job.skipExisting && (initialFresh ?: job.expected).size != null && existing[job.plannedName] == (initialFresh ?: job.expected).size) {
                 return@withContext FileOutcome.SkippedExisting(job.plannedName)
             }
             val taken = existing.keys + job.reservedNames
@@ -124,7 +130,7 @@ class FileDownloader(
             }
         }
         var offset = dir.size(tempName) ?: 0L
-        if (offset > 0 || job.refreshOnStart) {
+        if (offset > 0 || job.refreshOnStart || job.syncToDevice) {
             val now = initialFresh ?: RemoteFingerprint.of(fresh(job))
             if (now.differsFrom(expected)) {
                 dir.delete(tempName); offset = 0
@@ -180,7 +186,7 @@ class FileDownloader(
             break
         }
 
-        if (sourceDigest != null && job.refreshOnStart) {
+        if (sourceDigest != null && (job.refreshOnStart || job.syncToDevice)) {
             val after = RemoteFingerprint.of(fresh(job))
             if (after.differsFrom(expected) || (after.size != null && after.size != offset)) {
                 discardRange()
@@ -214,6 +220,61 @@ class FileDownloader(
         val uri = dir.rename(tempName, finalName)
         FileOutcome.Done(finalName, uri, offset, verified)
     }
+
+    /** Compare candidate files in place before claiming any temporary name or requiring free space. */
+    private suspend fun matchingCopy(
+        job: FileJob, dir: DestDir, existing: Map<String, Long>, expected: RemoteFingerprint,
+    ): String? {
+        val copies = NameSanitizer.copyNames(job.plannedName)
+        val candidates = existing.filter { (name, size) ->
+            name !in job.reservedNames && copies.matches(name) &&
+                (expected.size == null || size < 0 || size == expected.size) && dir.isFile(name)
+        }
+        if (candidates.isEmpty()) return null
+        val reference = if (expected.md5 != null) ContentDigest("MD5", expected.md5, expected.size)
+            else sourceDigest(job, expected)
+        for ((name, size) in candidates.entries.sortedBy { it.key != job.plannedName }) {
+            coroutineContext.ensureActive()
+            if (size >= 0 && reference.bytes != null && size != reference.bytes) continue
+            val digest = MessageDigest.getInstance(reference.algorithm)
+            val length = digestFile(dir, name, digest)
+            if (reference.bytes != null && length != reference.bytes) continue
+            if (!digest.digest().toHex().equals(reference.hash, ignoreCase = true)) continue
+            // A large local comparison can take minutes. Detect changes before recording a skip.
+            val after = RemoteFingerprint.of(fresh(job))
+            if (after.differsFrom(expected) || (after.size != null && after.size != length) ||
+                (expected.md5 != null && after.md5 == null)) {
+                throw ChecksumMismatch("stable source", "source changed during comparison")
+            }
+            return name
+        }
+        return null
+    }
+
+    private data class ContentDigest(val algorithm: String, val hash: String, val bytes: Long?)
+
+    /** Providers rarely supply a checksum. Stream once for all candidate names, with bounded memory. */
+    private suspend fun sourceDigest(job: FileJob, expected: RemoteFingerprint): ContentDigest =
+        drive.openDownload(job.fileId, job.resourceKey, 0L).use { download ->
+            if (download.offset != 0L) throw DriveError.RangeMismatch(0L, download.offset.toString())
+            cancellableRead(download::cancel) {
+                val digest = MessageDigest.getInstance("SHA-256")
+                val buffer = ByteArray(BUFFER)
+                var bytes = 0L
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val n = download.source.read(buffer)
+                    if (n < 0) break
+                    digest.update(buffer, 0, n)
+                    bytes += n
+                }
+                if ((expected.size != null && expected.size != bytes) ||
+                    (download.totalSize != null && download.totalSize != bytes)) {
+                    throw ChecksumMismatch("complete source", "$bytes bytes received")
+                }
+                ContentDigest("SHA-256", digest.digest().toHex(), bytes)
+            }
+        }
 
     private suspend fun fresh(job: FileJob): DriveItem {
         val meta = drive.fileMetadata(job.fileId, job.resourceKey)
@@ -266,8 +327,8 @@ class FileDownloader(
     @Volatile var lastResumeHashedBytes: Long = 0
         private set
 
-    private suspend fun digestFile(dir: DestDir, temp: String, md5: MessageDigest): Long = storageAccess {
-        dir.openRead(temp).use { input ->
+    private suspend fun digestFile(dir: DestDir, name: String, digest: MessageDigest): Long = storageAccess {
+        dir.openRead(name).use { input ->
             cancellableRead(input::close) {
                 val buf = ByteArray(BUFFER)
                 var length = 0L
@@ -275,7 +336,7 @@ class FileDownloader(
                     coroutineContext.ensureActive()
                     val n = input.read(buf)
                     if (n == -1) break
-                    md5.update(buf, 0, n)
+                    digest.update(buf, 0, n)
                     length += n
                 }
                 length

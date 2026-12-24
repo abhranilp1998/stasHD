@@ -14,7 +14,8 @@ import com.abhranil.stashd.data.auth.ConsentResult
 import com.abhranil.stashd.data.auth.DriveAuthorizer
 import com.abhranil.stashd.data.auth.SelectedAccount
 import com.abhranil.stashd.data.drive.DriveMode
-import com.abhranil.stashd.data.drive.PICKER_ROOT_ID
+import com.abhranil.stashd.data.drive.isPickerSource
+import com.abhranil.stashd.data.drive.isDeviceSync
 import com.abhranil.stashd.data.drive.SHARE_ROOT_ID
 import com.abhranil.stashd.data.drive.isAndroidSource
 import com.abhranil.stashd.data.drive.isInsideSource
@@ -165,7 +166,7 @@ class DownloadsViewModel @Inject constructor(
         check(current?.state == BatchState.PAUSED && current.pauseReason == PauseReason.DESTINATION_REVOKED) {
             "This download no longer needs folder access."
         }
-        if (current.rootFolderId == PICKER_ROOT_ID) {
+        if (current.rootFolderId.isPickerSource()) {
             val destination = uri.toUri()
             require(dao.items(id).none { isInsideSource(it.nodeId.toUri(), destination) }) {
                 "Choose a destination outside the source folder."
@@ -252,9 +253,9 @@ fun DownloadsScreen(
     ) { padding ->
         val b = batch
         if (b == null) {
-            val instructions = if (com.abhranil.stashd.BuildConfig.BUILD_TYPE == "preview")
+            val instructions = if (com.abhranil.stashd.BuildConfig.BUILD_TYPE == "preview" && DriveMode.useFake)
                 "Choose files or a folder with the Android file picker."
-            else "Open a Drive folder link or choose files with the Android file picker."
+            else "Browse Drive or choose files with the Android file picker."
             CenterState { Text("No downloads yet. $instructions", style = MaterialTheme.typography.bodyMedium) }
             return@Scaffold
         }
@@ -284,7 +285,8 @@ fun DownloadsScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Overline(
-                        networkWaitLabel(b, network.first, network.second) ?: stateLabel(b, live),
+                        (if (b.rootFolderId.isDeviceSync()) "Sync · " else "") +
+                            (networkWaitLabel(b, network.first, network.second) ?: stateLabel(b, live)),
                         color = MaterialTheme.colorScheme.primary,
                     )
                     Text(b.rootName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -302,7 +304,8 @@ fun DownloadsScreen(
                             val counted = t.totalFiles - t.skippedFiles
                             Text(
                                 buildString {
-                                    append("${t.doneFiles}/$counted files")
+                                    if (b.rootFolderId.isDeviceSync() && !b.state.isActive) append("${t.doneFiles} saved")
+                                    else append("${t.doneFiles}/$counted files")
                                     if (t.failedFiles > 0) { append(" \u00b7 ${t.failedFiles} failed") }
                                     if (t.skippedFiles > 0) { append(" \u00b7 ${t.skippedFiles} skipped") }
                                     if (b.duplicatesRemoved > 0) { append(" \u00b7 ${b.duplicatesRemoved} duplicates merged") }

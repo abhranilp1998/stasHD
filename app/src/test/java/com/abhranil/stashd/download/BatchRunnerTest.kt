@@ -14,6 +14,9 @@ import com.abhranil.stashd.data.db.TaskState
 import com.abhranil.stashd.data.db.FileTaskEntity
 import com.abhranil.stashd.data.drive.DriveError
 import com.abhranil.stashd.data.drive.PICKER_ROOT_ID
+import com.abhranil.stashd.data.drive.isAndroidSource
+import com.abhranil.stashd.data.drive.isDeviceSync
+import com.abhranil.stashd.data.drive.isPickerSource
 import com.abhranil.stashd.download.core.BatchProgress
 import com.abhranil.stashd.download.core.BatchRunner
 import com.abhranil.stashd.download.core.DestinationFactory
@@ -756,5 +759,101 @@ class BatchRunnerTest {
         controller.forget(id)
         assertNull(dao.batchOnce(id))
         assertEquals(listOf(completedAgain, again), dao.historySummaries().first().map { it.batch.id })
+    }
+
+    @Test fun manualSyncExpandsAgainSavesNewAndChangedFilesAndKeepsEveryOriginal() = runTest {
+        val original = createWholeRoot()
+        assertNull(controller.syncToDevice(original))
+        runner().run(original)
+        val changed = BytesDrive.bytes(a1.size, 41)
+        drive.contents["a1"] = changed
+        drive.items["a1"] = drive.items.getValue("a1").copy(md5 = BytesDrive.md5(changed))
+        drive.children.getValue("D1").removeAll { it.id == "a2" }
+        drive.folder("D1", "D3", "Bonus")
+        drive.file("D3", "new", "bonus.bin", byteArrayOf(4, 2))
+        drive.opens.clear()
+        val sync = checkNotNull(controller.syncToDevice(original))
+        val batch = checkNotNull(dao.batchOnce(sync))
+        assertTrue(batch.rootFolderId.isDeviceSync())
+        assertFalse(batch.rootFolderId.isAndroidSource())
+        assertEquals(BatchState.EXPANDING, batch.state)
+        assertEquals(sync, scheduled.last())
+        assertEquals(RunResult.Finished(BatchState.COMPLETED), runner().run(sync))
+        assertEquals(setOf("a1", "new"), drive.opens.map { it.first }.toSet())
+        assertArrayEquals(a1, file("1989 TV", "Disc 1", "01 Welcome.flac").readBytes())
+        assertArrayEquals(changed, file("1989 TV", "Disc 1", "01 Welcome (2).flac").readBytes())
+        assertArrayEquals(a2, file("1989 TV", "Disc 1", "02 Blank Space.flac").readBytes())
+        assertArrayEquals(byteArrayOf(4, 2), file("1989 TV", "Disc 1", "Bonus", "bonus.bin").readBytes())
+        drive.opens.clear()
+        val repeat = checkNotNull(controller.syncToDevice(sync))
+        assertEquals(batch.rootFolderId, dao.batchOnce(repeat)?.rootFolderId)
+        assertEquals(RunResult.Finished(BatchState.COMPLETED), runner().run(repeat))
+        assertTrue(drive.opens.isEmpty())
+        assertEquals("01 Welcome (2).flac", dao.tasks(repeat).single { it.fileId == "a1" }.finalName)
+        assertTrue(dao.tasks(repeat).all { it.state == TaskState.SKIPPED })
+        assertFalse(file("1989 TV", "Disc 1", "01 Welcome (3).flac").exists())
+    }
+
+    @Test fun pickerSyncHashesActualSourceAndDeviceBytesAcrossInterruptionAndHistoryRemoval() = runTest {
+        val key = "content://test/document/42"
+        val item = drive.file("R", key, "my [notes].txt", "old".toByteArray(), md5 = null)
+        val id = controller.create(NewBatch(PICKER_ROOT_ID, "Picked", listOf(PickedItem(item, emptyList())),
+            "dest", true, false, false))
+        runner().run(id)
+        drive.contents[key] = "new".toByteArray() // Same name, size and timestamp.
+        drive.cutAfter[key] = 1
+        val sync = checkNotNull(controller.syncToDevice(id))
+        controller.forget(id)
+        assertEquals(listOf(key), dao.pickerSourceIds())
+        val rootId = checkNotNull(dao.batchOnce(sync)).rootFolderId
+        assertTrue(rootId.isDeviceSync() && rootId.isPickerSource() && rootId.isAndroidSource())
+        assertEquals(RunResult.RetryLater, runner(RetryPolicy(maxAttempts = 1)).run(sync))
+        assertEquals("old", file("my [notes].txt").readText())
+        assertFalse(file("my [notes] (2).txt").exists())
+        assertEquals(RunResult.Finished(BatchState.COMPLETED), runner().run(sync))
+        assertEquals("old", file("my [notes].txt").readText())
+        assertEquals("new", file("my [notes] (2).txt").readText())
+        drive.opens.clear()
+        val next = checkNotNull(controller.syncToDevice(sync))
+        runner().run(next)
+        assertEquals(listOf(key to 0L), drive.opens)
+        assertEquals(TaskState.SKIPPED, dao.tasks(next).single().state)
+        assertFalse(file("my [notes] (3).txt").exists())
+        file("my [notes] (2).txt").writeText("usr")
+        runner().run(checkNotNull(controller.syncToDevice(next)))
+        assertEquals("usr", file("my [notes] (2).txt").readText())
+        assertEquals("new", file("my [notes] (3).txt").readText())
+    }
+
+    @Test fun syncRefreshesSinglePickNameAndDownloadability() = runTest {
+        val item = drive.items.getValue("b1").copy(canDownload = false)
+        val id = controller.create(NewBatch("R", "Music", listOf(PickedItem(item, emptyList())), "dest", true, false, false))
+        runner().run(id)
+        assertEquals(TaskState.SKIPPED, dao.tasks(id).single().state)
+        drive.items["b1"] = item.copy(name = "renamed.flac", canDownload = true)
+        val sync = checkNotNull(controller.syncToDevice(id))
+        runner().run(sync)
+        assertArrayEquals(b1, file("renamed.flac").readBytes())
+        assertEquals(TaskState.DONE, dao.tasks(sync).single().state)
+    }
+
+    @Test fun syncCannotCountOneNumberedCopyAsTwoIdenticalSourceFiles() = runTest {
+        val first = drive.file("R", "same1", "same.txt", byteArrayOf(1))
+        val second = drive.file("R", "same2", "same.txt", byteArrayOf(1))
+        val id = controller.create(NewBatch("R", "Music", listOf(first, second).map { PickedItem(it, emptyList()) },
+            "dest", true, false, false))
+        controller.cancel(id)
+        file("same.txt").writeText("x")
+        file("same (2).txt").writeBytes(byteArrayOf(1))
+        val sync = checkNotNull(controller.syncToDevice(id))
+        runner().run(sync)
+        val tasks = dao.tasks(sync)
+        assertEquals(1, tasks.count { it.state == TaskState.SKIPPED })
+        assertEquals(1, tasks.count { it.state == TaskState.DONE })
+        assertEquals(2, tasks.map { it.finalName }.distinct().size)
+        assertEquals("x", file("same.txt").readText())
+        val next = checkNotNull(controller.syncToDevice(sync))
+        runner().run(next)
+        assertTrue(dao.tasks(next).all { it.state == TaskState.SKIPPED })
     }
 }

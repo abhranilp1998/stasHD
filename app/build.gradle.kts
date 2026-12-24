@@ -1,3 +1,5 @@
+import java.security.MessageDigest
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -11,6 +13,7 @@ fun setting(property: String, environment: String): String? =
     providers.environmentVariable(environment).orElse(providers.gradleProperty(property)).orNull
 
 val oauthWebClientId = setting("stashd.webClientId", "STASHD_WEB_CLIENT_ID")?.trim().orEmpty()
+val previewWebClientId = setting("stashd.previewWebClientId", "STASHD_PREVIEW_WEB_CLIENT_ID")?.trim().orEmpty()
 val releaseStorePath = setting("stashd.release.storeFile", "STASHD_RELEASE_STORE_FILE")?.takeIf { it.isNotBlank() }
 val releaseStoreSecret = setting("stashd.release.storePassword", "STASHD_RELEASE_STORE_PASSWORD")
 val releaseAlias = setting("stashd.release.keyAlias", "STASHD_RELEASE_KEY_ALIAS")
@@ -80,8 +83,15 @@ android {
             initWith(getByName("release"))
             matchingFallbacks += "release"
             signingConfig = signingConfigs.getByName("debug")
-            // Never enable direct Google access just because the host builds release APKs too.
-            buildConfigField("String", "WEB_CLIENT_ID", "\"\"")
+            // Opt in separately. Only accept the public Web client used by the signed rc.2 APK.
+            if (previewWebClientId.isNotEmpty()) {
+                val digest = MessageDigest.getInstance("SHA-256").digest(previewWebClientId.toByteArray())
+                require(digest.joinToString("") { "%02x".format(it) } ==
+                    "3e648b7b105b8ecb07580953c0d23f93ce35e3017ac0f08f694da223c0f8fb52") {
+                    "stashd.previewWebClientId must match the Stashd rc.2 Web client ID."
+                }
+            }
+            buildConfigField("String", "WEB_CLIENT_ID", "\"$previewWebClientId\"")
             applicationIdSuffix = ".preview"
             versionNameSuffix = "-preview"
             resValue("string", "app_name", "Stashd Preview")

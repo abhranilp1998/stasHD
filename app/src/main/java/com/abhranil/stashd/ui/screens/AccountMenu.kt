@@ -25,6 +25,7 @@ import androidx.lifecycle.viewModelScope
 import com.abhranil.stashd.data.auth.AccountSession
 import com.abhranil.stashd.data.db.DownloadDao
 import com.abhranil.stashd.data.drive.DriveMode
+import com.abhranil.stashd.data.drive.isAndroidSource
 import com.abhranil.stashd.data.settings.AccountPrefs
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
@@ -42,7 +43,7 @@ class AccountViewModel @Inject constructor(
 ) : ViewModel() {
     val email: StateFlow<String?> = prefs.accountEmail.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     /** A download is active: signing out pauses it, so say so in the confirmation. */
-    val downloadActive: StateFlow<Boolean> = downloads.activeBatch().map { it != null }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    val downloadActive: StateFlow<Boolean> = downloads.activeBatch().map { it?.rootFolderId?.isAndroidSource() == false }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
     val demoMode: Boolean get() = DriveMode.useFake
 
     var failure by mutableStateOf<String?>(null)

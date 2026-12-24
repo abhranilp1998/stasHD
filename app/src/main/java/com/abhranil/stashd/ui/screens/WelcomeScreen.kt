@@ -196,6 +196,11 @@ fun WelcomeScreen(onSignedIn: () -> Unit, onPickDocuments: () -> Unit, onHelp: (
         }
 
         Spacer(Modifier.height(24.dp))
+        if (com.abhranil.stashd.BuildConfig.BUILD_TYPE == "preview") {
+            Text("Google access in Preview requires a registered build and an eligible account. You can always use the Android file picker.",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(12.dp))
+        }
         if (!vm.signInClient.isConfigured) {
             PlaceholderNote("Sample data only. Files are generated locally; Google Drive is not connected.")
             Spacer(Modifier.height(12.dp))
@@ -223,11 +228,9 @@ fun WelcomeScreen(onSignedIn: () -> Unit, onPickDocuments: () -> Unit, onHelp: (
                 Text(if (vm.signInClient.isConfigured) "Continue with Google" else "Continue (demo)", style = MaterialTheme.typography.labelLarge)
             }
         }
-        if (com.abhranil.stashd.BuildConfig.BUILD_TYPE != "preview") {
-            Spacer(Modifier.height(12.dp))
-            androidx.compose.material3.OutlinedButton(onClick = onPickDocuments, enabled = !working, modifier = Modifier.fillMaxWidth()) {
-                Text("Choose files without signing in")
-            }
+        Spacer(Modifier.height(12.dp))
+        androidx.compose.material3.OutlinedButton(onClick = onPickDocuments, enabled = !working, modifier = Modifier.fillMaxWidth()) {
+            Text("Choose files without signing in")
         }
         Spacer(Modifier.height(16.dp))
         androidx.compose.material3.TextButton(onClick = onHelp, modifier = Modifier.fillMaxWidth()) { Text("How it works · Privacy & permissions") }

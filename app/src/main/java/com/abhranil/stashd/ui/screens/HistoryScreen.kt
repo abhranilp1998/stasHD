@@ -53,6 +53,7 @@ import androidx.lifecycle.viewModelScope
 import com.abhranil.stashd.data.db.ActiveBatchExists
 import com.abhranil.stashd.data.db.BatchState
 import com.abhranil.stashd.data.drive.SHARE_ROOT_ID
+import com.abhranil.stashd.data.drive.isDeviceSync
 import com.abhranil.stashd.data.drive.SHARE_ID_PREFIX
 import com.abhranil.stashd.data.db.BatchSummary
 import com.abhranil.stashd.data.db.DownloadDao
@@ -105,6 +106,9 @@ class HistoryViewModel @Inject constructor(
         val task = dao.task(taskId) ?: return@act null
         controller.retryFile(taskId); task.batchId
     }
+    fun sync(batchId: Long, onStarted: (Long) -> Unit) = act(onStarted) {
+        controller.syncToDevice(batchId) ?: error("Select the source again to start a new sync.")
+    }
     fun downloadAgain(batchId: Long, onStarted: (Long) -> Unit) = act(onStarted) { controller.restart(batchId) }
     fun forget(batchId: Long) = viewModelScope.launch {
         try { controller.forget(batchId); pickerGrants.prune() } catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -154,6 +158,15 @@ fun HistoryScreen(onBack: () -> Unit, onOpenDownloads: (Long) -> Unit = {}, vm: 
 @Composable
 private fun BatchCard(s: BatchSummary, vm: HistoryViewModel, onOpenDownloads: (Long) -> Unit) {
     val b = s.batch
+    var confirmSync by rememberSaveable(b.id) { mutableStateOf(false) }
+    if (confirmSync) androidx.compose.material3.AlertDialog(onDismissRequest = { confirmSync = false },
+        title = { Text("Sync to device?") },
+        text = {
+            val destination = android.net.Uri.decode(b.destTreeUri).substringAfter("/tree/").replaceFirst("primary:", "Internal storage / ")
+            Text("Check “${b.rootName}” once and save new files to $destination. Changed files get numbered copies. Existing files stay in place.\n\nChecking content may use data. Stashd never writes back to the source. A cloud destination may upload copies.")
+        },
+        confirmButton = { Button(onClick = { confirmSync = false; vm.sync(b.id, onOpenDownloads) }) { Text("Sync now") } },
+        dismissButton = { TextButton(onClick = { confirmSync = false }) { Text("Cancel") } })
     var confirmRemoval by remember { mutableStateOf(false) }
     if (confirmRemoval) androidx.compose.material3.AlertDialog(onDismissRequest = { confirmRemoval = false },
         title = { Text("Remove this download?") },
@@ -173,7 +186,7 @@ private fun BatchCard(s: BatchSummary, vm: HistoryViewModel, onOpenDownloads: (L
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(b.rootName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${stateLabel(b.state)} \u00b7 ${timeLabel(b.createdAt)}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text((if (b.rootFolderId.isDeviceSync()) "Sync · " else "") + "${stateLabel(b.state)} \u00b7 ${timeLabel(b.createdAt)}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (hasProblems) Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, if (expanded) "Hide files" else "Show files")
         }
@@ -186,6 +199,9 @@ private fun BatchCard(s: BatchSummary, vm: HistoryViewModel, onOpenDownloads: (L
         // The completed files stay available even after a newer download becomes active.
         // Let actions wrap on narrow screens and at large font scales.
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (!shared && !b.state.isActive) {
+                Button(onClick = { confirmSync = true }) { Text("Sync to device") }
+            }
             if (!b.state.isActive && s.doneFiles > 0) {
                 OutlinedButton(onClick = { onOpenDownloads(b.id) }) { Text("View saved files") }
             }
@@ -194,7 +210,7 @@ private fun BatchCard(s: BatchSummary, vm: HistoryViewModel, onOpenDownloads: (L
                     onClick = { vm.retryFailed(b.id, onOpenDownloads) },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
                 ) { Icon(Icons.Rounded.Refresh, null); Spacer(Modifier.width(6.dp)); Text("Retry ${s.failedFiles} failed") }
-                BatchState.COMPLETED, BatchState.CANCELLED, BatchState.FAILED -> if (!shared) OutlinedButton(onClick = { vm.downloadAgain(b.id, onOpenDownloads) }) {
+                BatchState.CANCELLED, BatchState.FAILED -> if (!shared) OutlinedButton(onClick = { vm.downloadAgain(b.id, onOpenDownloads) }) {
                     Icon(Icons.Rounded.Refresh, null); Spacer(Modifier.width(6.dp)); Text("Download again")
                 }
                 else -> if (b.state.isActive) OutlinedButton(onClick = { onOpenDownloads(b.id) }) { Text("Open Downloads") }
@@ -256,7 +272,8 @@ internal fun stateLabel(s: BatchState) = when (s) {
 internal fun summaryLine(s: BatchSummary): String = buildList {
     // An existing file can be skipped after expansion. Match the live Downloads denominator.
     val total = if (s.taskCount > 0) s.taskCount - s.skippedTasks else s.batch.totalFiles
-    add("${s.doneFiles} of $total files")
+    if (s.batch.rootFolderId.isDeviceSync()) add("${s.doneFiles} saved")
+    else add("${s.doneFiles} of $total files")
     add(formatBytes(s.doneBytes))
     if (s.failedFiles > 0) add("${s.failedFiles} failed")
     if (s.skippedTasks > 0) add("${s.skippedTasks} skipped")

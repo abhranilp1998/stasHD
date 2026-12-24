@@ -49,7 +49,9 @@ class SignInClient @Inject constructor(@param:ApplicationContext private val app
                 is GetCredentialInterruptedException -> "Sign-in was interrupted. Tap Continue with Google to try again."
                 is GetCredentialProviderConfigurationException, is GetCredentialUnsupportedException ->
                     "Google sign-in is unavailable. Check Google Play services or choose files with the Android file picker."
-                else -> "Google sign-in failed. Check your connection and Google account, then try again."
+                else -> if (BuildConfig.BUILD_TYPE == "preview")
+                    "Google sign-in failed. Check the network and Preview tester access, or choose files without signing in."
+                else "Google sign-in failed. Check your connection and Google account, then try again."
             }
             throw IllegalStateException(message, e)
         }

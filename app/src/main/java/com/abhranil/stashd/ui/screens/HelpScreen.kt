@@ -26,7 +26,7 @@ import javax.inject.Inject
 
 private val guideTitles = listOf("Start with a folder link", "Open or select", "Review your selection", "Choose a home for your files", "You're in control", "Find your saved files")
 private val guideDetails = listOf(
-    "In Google Drive, open a folder's menu and copy its link. Paste it below. Only files your Google account can access can be downloaded.",
+    "Open My Drive, or paste a folder link from Google Drive. Only files your Google account can access can be downloaded.",
     "Tap a folder name to look inside. Tick its checkbox to select it. Selecting a folder includes its subfolders; nothing downloads yet.",
     "Your selection is ready. Tap Review download to choose a destination and check options. Clear removes the selection, not your Drive files.",
     "Choose a writable folder on this phone. Stashd saves independent copies there; later Drive changes do not update them automatically.",
@@ -114,9 +114,11 @@ fun HelpScreen(onBack: () -> Unit, vm: HelpViewModel = hiltViewModel()) {
             Text("Keep what matters, within reach.", style = MaterialTheme.typography.headlineMedium)
             Text("Choose Files or Folder, then pick a separate destination and tap Start download. Open the Android picker’s menu to find connected storage apps. A provider may offer files only.")
             val pickerOnly = com.abhranil.stashd.BuildConfig.BUILD_TYPE == "preview" && com.abhranil.stashd.data.drive.DriveMode.useFake
-            if (pickerOnly) {
+            Text("To check for changes, open History, choose Sync to device and confirm Sync now. Stashd checks the selection once, skips matching content and keeps changed files as numbered copies. Files shared temporarily from other apps cannot sync.")
+            if (com.abhranil.stashd.BuildConfig.BUILD_TYPE == "preview") {
                 Text("In another app, share a file or send a copy to Stashd Preview. Check the selection and destination, then start. Keep Stashd open. Shared access can expire and the sender may need to share again.")
-                Text("Open a Drive link sends a supported link to Drive or your browser when you confirm. To copy the files, select them in Files or share the files back to Stashd.")
+                Text("Use Open a Drive link to review a link before opening it in Drive or your browser. Shared file addresses stay in memory.")
+                if (!pickerOnly) Text("Choose Google Drive and Continue with Google to browse My Drive or open a folder link here. Preview requires an eligible account and a registered Android client.")
             }
             if (!pickerOnly) {
                 GuideCard(page)
@@ -150,7 +152,7 @@ fun HelpScreen(onBack: () -> Unit, vm: HelpViewModel = hiltViewModel()) {
             Text("Updates & support", style = MaterialTheme.typography.titleLarge)
             if (com.abhranil.stashd.BuildConfig.BUILD_TYPE == "preview") Text("The preview installs separately and uses a debug certificate. Its history and permissions are separate from Stashd.")
             Text("Install updates over the existing app using the same release signing key. Do not uninstall to update if you need to keep history. Include the app version and Android version when reporting a problem; do not post private folder links or account tokens.")
-            if (pickerOnly) TextButton(onClick = { openLink("https://abhranilp1998.github.io/stasHD/") }) { Text("Preview guide and privacy") }
+            if (com.abhranil.stashd.BuildConfig.BUILD_TYPE == "preview") TextButton(onClick = { openLink("https://abhranilp1998.github.io/stasHD/") }) { Text("Preview guide and privacy") }
             TextButton(onClick = { openLink("https://github.com/abhranilp1998/stasHD/releases") }) { Text("GitHub releases") }
             TextButton(onClick = { openLink("https://github.com/abhranilp1998/stasHD/issues") }) { Text("Report a problem") }
             OutlinedButton(onClick = { export.launch("stashd-diagnostics.json") }) { Text("Export diagnostic summary") }

@@ -167,6 +167,7 @@ fun PickerScreen(
     onHelp: () -> Unit,
     incomingShare: IncomingShare?,
     onShareHandled: (IncomingShare) -> Unit,
+    onDrive: ((String?) -> Unit)? = null,
     vm: PickerViewModel = hiltViewModel(),
 ) {
     LaunchedEffect(incomingShare) {
@@ -230,6 +231,7 @@ fun PickerScreen(
             if (preview) Overline("Android preview", color = MaterialTheme.colorScheme.primary)
             Text(if (vm.shared && selected.isNotEmpty()) "Review shared files" else "Save a copy", style = MaterialTheme.typography.displayMedium)
             Text(if (vm.shared && selected.isNotEmpty()) "Keep Stashd open until the copy finishes. Shared access is temporary. To copy again, share the files again."
+                else if (onDrive != null) "Choose files on this device or browse Google Drive. You can sync your selection later from History."
                 else "Select files on this device or open the Files menu for connected apps like Google Drive.",
                 style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -257,7 +259,7 @@ fun PickerScreen(
                     SourceButton("Files", Icons.Rounded.Description, !vm.busy, Modifier.weight(1f)) { launchPicker { files.launch(arrayOf("*/*")) } }
                     SourceButton("Folder", Icons.Rounded.Folder, !vm.busy, Modifier.weight(1f)) { launchPicker { folder.launch(null) } }
                 }
-                if (preview && selected.isEmpty()) DriveHandoff(vm)
+                if (preview && selected.isEmpty()) DriveHandoff(vm, onDrive)
             }
             Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, MaterialTheme.shapes.large).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -320,17 +322,26 @@ private fun SourceButton(
 }
 
 @Composable
-private fun DriveHandoff(vm: PickerViewModel) {
+private fun DriveHandoff(vm: PickerViewModel, onDrive: ((String?) -> Unit)?) {
     val context = LocalContext.current
-    TextButton(onClick = { vm.showLink = !vm.showLink; vm.link = ""; vm.error = null },
-        enabled = !vm.busy, modifier = Modifier.fillMaxWidth()) {
-        Icon(Icons.Rounded.Link, null, Modifier.size(20.dp))
-        Spacer(Modifier.width(8.dp))
-        Text(if (vm.showLink) "Close link" else "Open a Drive link")
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+        if (onDrive != null && !vm.showLink) {
+            TextButton(onClick = { onDrive(null) }, enabled = !vm.busy) {
+                Icon(Icons.Rounded.Cloud, null, Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Google Drive")
+            }
+        }
+        TextButton(onClick = { vm.showLink = !vm.showLink; vm.link = ""; vm.error = null }, enabled = !vm.busy) {
+            Icon(Icons.Rounded.Link, null, Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(if (vm.showLink) "Close link" else "Open a Drive link")
+        }
     }
     if (!vm.showLink) return
     val target = remember(vm.link) { driveHandoffUrl(vm.link) }
-    Text("Opens outside Stashd. To save a copy, share the actual files back to Stashd Preview or select them with Files. A link alone doesn’t grant access.",
+    Text(if (onDrive != null) "Browse a folder here with Google access, or open the link in another app. A link alone doesn’t grant access."
+        else "Opens outside Stashd. To save a copy, share the actual files back to Stashd Preview or select them with Files. A link alone doesn’t grant access.",
         style = MaterialTheme.typography.bodyMedium)
     OutlinedTextField(
         value = vm.link, onValueChange = { vm.link = it; vm.error = null },
@@ -340,6 +351,13 @@ private fun DriveHandoff(vm: PickerViewModel) {
     )
     if (vm.link.isNotBlank() && target == null) Text("Use a drive.google.com file or folder link.",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+    if (onDrive != null && target != null && LinkParser.parse(target)?.isFolder == true) {
+        OutlinedButton(onClick = {
+            vm.link = ""
+            vm.showLink = false
+            onDrive(target)
+        }, modifier = Modifier.fillMaxWidth()) { Text("Browse in Stashd") }
+    }
     Button(onClick = {
         if (target != null) {
             val intent = Intent(Intent.ACTION_VIEW, target.toUri()).addCategory(Intent.CATEGORY_BROWSABLE)

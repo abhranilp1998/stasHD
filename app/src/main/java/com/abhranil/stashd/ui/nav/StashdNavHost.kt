@@ -2,6 +2,11 @@ package com.abhranil.stashd.ui.nav
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import com.abhranil.stashd.data.drive.DriveMode
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -51,6 +56,8 @@ fun StashdNavHost(
             if (requestedDownload <= 0L) onDownloadRequestHandled()
         }
     }
+    // Keep incoming links (including resource keys) out of navigation arguments and saved state.
+    var pendingLink by remember { mutableStateOf<String?>(null) }
     val preview = BuildConfig.BUILD_TYPE == "preview"
     LaunchedEffect(incomingShare) {
         if (incomingShare != null && nav.currentDestination?.hasRoute<PickerRoute>() != true) {
@@ -63,7 +70,16 @@ fun StashdNavHost(
         popEnterTransition = { androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)) },
         popExitTransition = { androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160)) }) {
         composable<PickerRoute> {
+            LaunchedEffect(Unit) { pendingLink = null }
             PickerScreen(
+                onDrive = if (preview && !DriveMode.useFake) ({ link ->
+                    pendingLink = link
+                    if (nav.previousBackStackEntry?.destination?.hasRoute<HomeRoute>() == true) {
+                        nav.popBackStack()
+                    } else {
+                        nav.navigate(WelcomeRoute()) { launchSingleTop = true }
+                    }
+                }) else null,
                 onBack = if (preview && nav.previousBackStackEntry == null) null else ({ nav.popBackStack() }),
                 onDownloads = { id -> nav.navigate(DownloadsRoute(id)) },
                 onHistory = { nav.navigate(HistoryRoute) },
@@ -74,7 +90,13 @@ fun StashdNavHost(
         composable<WelcomeRoute> { entry ->
             val returnToBatchId = entry.toRoute<WelcomeRoute>().returnToBatchId
             WelcomeScreen(
-                onPickDocuments = { nav.navigate(PickerRoute) },
+                onPickDocuments = {
+                    if (!preview || !nav.popBackStack<PickerRoute>(inclusive = false)) {
+                        nav.navigate(PickerRoute) {
+                            if (preview) popUpTo(nav.graph.id) { inclusive = true }
+                        }
+                    }
+                },
                 onHelp = { nav.navigate(HelpRoute) },
                 onSignedIn = {
                     // A newly chosen account must not navigate back into a previous account's browser.
@@ -85,6 +107,8 @@ fun StashdNavHost(
         }
         composable<HomeRoute> {
             HomeScreen(
+                initialLink = pendingLink,
+                onLinkConsumed = { pendingLink = null },
                 onPickDocuments = { nav.navigate(PickerRoute) },
                 onOpenFolder = { id, key, name -> nav.navigate(BrowserRoute(id, key, name)) },
                 onHistory = { nav.navigate(HistoryRoute) },

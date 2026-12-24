@@ -118,6 +118,7 @@ class SharedFilesTest {
         assertEquals("abcdefgh", File(tmp.root, "copies/song.bin").readText())
         assertTrue(drive.metadataCalls.isEmpty())
         assertNull(controller.restart(id))
+        assertNull(controller.syncToDevice(id))
         assertEquals(listOf(id), scheduled)
     }
 

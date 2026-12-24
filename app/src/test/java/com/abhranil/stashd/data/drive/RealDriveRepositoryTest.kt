@@ -49,6 +49,20 @@ class RealDriveRepositoryTest {
     private val RecordedRequest.rk get() = getHeader(ResourceKeys.HEADER)
     private fun RecordedRequest.q(name: String) = requestUrl!!.queryParameter(name)
 
+    @Test fun myDriveAliasResolvesToTheAccountsCanonicalFolderBeforeListing() = runTest {
+        server.enqueue(json("""{"id":"$folderId","name":"My Drive","mimeType":"application/vnd.google-apps.folder"}"""))
+        server.enqueue(json("""{"files":[]}"""))
+        val root = repo.resolve(DriveLink("root", null, true))
+        assertTrue(root.isFolder)
+        assertEquals(folderId, root.id)
+        repo.listChildren(root.id, root.resourceKey)
+        val first = server.takeRequest()
+        assertEquals("/drive/v3/files/root", first.requestUrl!!.encodedPath)
+        assertEquals("Bearer t1", first.getHeader("Authorization"))
+        assertNull(first.rk)
+        assertEquals("'$folderId' in parents and trashed = false", server.takeRequest().q("q"))
+    }
+
     @Test fun metadataAndErrorBodiesAreReadOffTheCallingThread() = runTest {
         val caller = Thread.currentThread()
         val readers = mutableListOf<Thread>()
