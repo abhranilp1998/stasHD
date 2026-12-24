@@ -2,10 +2,13 @@ package com.abhranil.stashd.data.drive
 
 import android.content.ContentResolver
 import android.content.Context
+import android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
 import android.os.Build
 import android.os.CancellationSignal
+import android.os.Process
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import androidx.core.net.toUri
@@ -20,16 +23,49 @@ import java.io.FileInputStream
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resumeWithException
 
-/** Read-only access to files and trees selected through the Android system picker. */
+/** Read-only access to picker selections and temporary files shared by another app. */
 @Singleton
 class PickerRepository @Inject constructor(
     @param:ApplicationContext private val context: Context,
 ) : DriveRepository {
     private val resolver get() = context.contentResolver
+    // One process-local registry for the active share. Only its opaque keys enter Room.
+    private val shares = AtomicReference<Map<String, Uri>>(emptyMap())
+
+    internal fun holdSharedFiles(files: Map<String, Uri>) = shares.set(files)
+    internal fun releaseSharedFiles(files: Map<String, Uri>) {
+        // A late completion callback must not release a newer batch.
+        shares.compareAndSet(files, emptyMap())
+    }
+
+    /** Never query arbitrary incoming URIs using the app's other permissions. */
+    suspend fun sharedFile(uri: Uri): DriveItem = fromProvider { signal ->
+        if (!canReadShare(uri)) throw shareUnavailable()
+        val item = metadata(uri.toString(), signal)
+        if (item.isFolder || item.isShortcut || !item.canDownload || item.isGoogleDoc) {
+            throw DriveError.BadRequest("Share readable files. Use the Android picker for folders.")
+        }
+        // A sender may supply its URI as the display name. Do not save it as a history label.
+        item.copy(
+            name = item.name.takeUnless { it.contains("content://", ignoreCase = true) } ?: "Shared file",
+            mimeType = item.mimeType.takeUnless { it.contains("content://", ignoreCase = true) } ?: "application/octet-stream",
+        )
+    }
+
+    private fun canReadShare(uri: Uri): Boolean =
+        uri.scheme == ContentResolver.SCHEME_CONTENT && !uri.authority.isNullOrBlank() &&
+            !DocumentsContract.isTreeUri(uri) &&
+            context.checkUriPermission(uri, Process.myPid(), Process.myUid(), FLAG_GRANT_READ_URI_PERMISSION) ==
+                PackageManager.PERMISSION_GRANTED
+
+    private fun shareUnavailable() = DriveError.Forbidden(
+        "shareAccessLost", "Temporary access has ended. Share the file again from the original app.",
+    )
 
     override suspend fun resolve(link: DriveLink): DriveItem = fileMetadata(link.id, null)
 
@@ -92,6 +128,9 @@ class PickerRepository @Inject constructor(
     // Keep the originally granted tree URI as the root identity. Only the provider query needs
     // its document form. A descendant URI already includes the child document ID.
     private fun documentUri(id: String): Uri {
+        if (id.startsWith(SHARE_ID_PREFIX)) {
+            return shares.get()[id]?.takeIf(::canReadShare) ?: throw shareUnavailable()
+        }
         val uri = id.toUri()
         if (uri.scheme != ContentResolver.SCHEME_CONTENT || uri.authority.isNullOrBlank()) {
             throw DriveError.BadRequest("Choose a source in the Android file picker.")

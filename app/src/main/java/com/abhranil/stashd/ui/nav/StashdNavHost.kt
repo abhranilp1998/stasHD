@@ -13,7 +13,7 @@ import com.abhranil.stashd.ui.screens.HistoryScreen
 import com.abhranil.stashd.ui.screens.HomeScreen
 import com.abhranil.stashd.ui.screens.PickerScreen
 import com.abhranil.stashd.BuildConfig
-import com.abhranil.stashd.data.drive.DriveMode
+import com.abhranil.stashd.data.drive.IncomingShare
 import com.abhranil.stashd.ui.screens.NotificationPreviewScreen
 import com.abhranil.stashd.ui.screens.WelcomeScreen
 import kotlinx.serialization.Serializable
@@ -33,7 +33,10 @@ import kotlinx.serialization.Serializable
  * Screens 1–7. Screen 4 (destination and options) is a ModalBottomSheet inside BrowserScreen, as planned.
  */
 @Composable
-fun StashdNavHost(requestedDownload: Long? = null, onDownloadRequestHandled: () -> Unit = {}) {
+fun StashdNavHost(
+    requestedDownload: Long? = null, onDownloadRequestHandled: () -> Unit = {},
+    incomingShare: IncomingShare? = null, onShareHandled: (IncomingShare) -> Unit = {},
+) {
     val nav = rememberNavController()
     LaunchedEffect(requestedDownload) {
         if (requestedDownload != null) {
@@ -49,6 +52,11 @@ fun StashdNavHost(requestedDownload: Long? = null, onDownloadRequestHandled: () 
         }
     }
     val preview = BuildConfig.BUILD_TYPE == "preview"
+    LaunchedEffect(incomingShare) {
+        if (incomingShare != null && nav.currentDestination?.hasRoute<PickerRoute>() != true) {
+            nav.navigate(PickerRoute) { popUpTo<PickerRoute>() }
+        }
+    }
     NavHost(navController = nav, startDestination = if (preview) PickerRoute else WelcomeRoute(),
         enterTransition = { androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)) + androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(220)) { it / 12 } },
         exitTransition = { androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160)) },
@@ -60,7 +68,7 @@ fun StashdNavHost(requestedDownload: Long? = null, onDownloadRequestHandled: () 
                 onDownloads = { id -> nav.navigate(DownloadsRoute(id)) },
                 onHistory = { nav.navigate(HistoryRoute) },
                 onHelp = { nav.navigate(HelpRoute) },
-                onDrive = if (preview && !DriveMode.useFake) ({ nav.navigate(WelcomeRoute()) }) else null,
+                incomingShare = incomingShare, onShareHandled = onShareHandled,
             )
         }
         composable<WelcomeRoute> { entry ->

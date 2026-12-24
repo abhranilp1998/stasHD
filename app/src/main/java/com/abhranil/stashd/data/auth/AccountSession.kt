@@ -1,7 +1,7 @@
 package com.abhranil.stashd.data.auth
 
 import com.abhranil.stashd.data.db.DownloadDao
-import com.abhranil.stashd.data.drive.PICKER_ROOT_ID
+import com.abhranil.stashd.data.drive.isAndroidSource
 import com.abhranil.stashd.data.db.DriveNodeDao
 import com.abhranil.stashd.data.db.PauseReason
 import com.abhranil.stashd.data.settings.AccountPrefs
@@ -34,7 +34,7 @@ class AccountSession @Inject constructor(
 ) {
     suspend fun signOut() {
         downloads.activeBatchId()?.let { id ->
-            if (downloads.batchOnce(id)?.rootFolderId != PICKER_ROOT_ID) controller.pause(id, PauseReason.AUTH)
+            if (downloads.batchOnce(id)?.rootFolderId?.isAndroidSource() == false) controller.pause(id, PauseReason.AUTH)
         }
         authorizer.forget()
         credentials.clearCredentialState()

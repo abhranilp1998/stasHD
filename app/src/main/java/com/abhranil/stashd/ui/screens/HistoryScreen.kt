@@ -52,6 +52,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.abhranil.stashd.data.db.ActiveBatchExists
 import com.abhranil.stashd.data.db.BatchState
+import com.abhranil.stashd.data.drive.SHARE_ROOT_ID
+import com.abhranil.stashd.data.drive.SHARE_ID_PREFIX
 import com.abhranil.stashd.data.db.BatchSummary
 import com.abhranil.stashd.data.db.DownloadDao
 import com.abhranil.stashd.data.db.FailureReason
@@ -178,6 +180,9 @@ private fun BatchCard(s: BatchSummary, vm: HistoryViewModel, onOpenDownloads: (L
         Text(summaryLine(s), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         b.message?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error) }
 
+        val shared = b.rootFolderId == SHARE_ROOT_ID
+        if (shared && !b.state.isActive) Text("To copy again, share the files from the original app.",
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         // The completed files stay available even after a newer download becomes active.
         // Let actions wrap on narrow screens and at large font scales.
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -185,11 +190,11 @@ private fun BatchCard(s: BatchSummary, vm: HistoryViewModel, onOpenDownloads: (L
                 OutlinedButton(onClick = { onOpenDownloads(b.id) }) { Text("View saved files") }
             }
             when (b.state) {
-                BatchState.COMPLETED_WITH_ERRORS -> if (s.failedFiles > 0) Button(
+                BatchState.COMPLETED_WITH_ERRORS -> if (!shared && s.failedFiles > 0) Button(
                     onClick = { vm.retryFailed(b.id, onOpenDownloads) },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
                 ) { Icon(Icons.Rounded.Refresh, null); Spacer(Modifier.width(6.dp)); Text("Retry ${s.failedFiles} failed") }
-                BatchState.COMPLETED, BatchState.CANCELLED, BatchState.FAILED -> OutlinedButton(onClick = { vm.downloadAgain(b.id, onOpenDownloads) }) {
+                BatchState.COMPLETED, BatchState.CANCELLED, BatchState.FAILED -> if (!shared) OutlinedButton(onClick = { vm.downloadAgain(b.id, onOpenDownloads) }) {
                     Icon(Icons.Rounded.Refresh, null); Spacer(Modifier.width(6.dp)); Text("Download again")
                 }
                 else -> if (b.state.isActive) OutlinedButton(onClick = { onOpenDownloads(b.id) }) { Text("Open Downloads") }
@@ -199,7 +204,7 @@ private fun BatchCard(s: BatchSummary, vm: HistoryViewModel, onOpenDownloads: (L
 
         if (expanded) {
             val problems by remember(b.id) { vm.problems(b.id) }.collectAsState(initial = emptyList())
-            problems.forEach { t -> ProblemRow(t, canRetry = b.state == BatchState.COMPLETED_WITH_ERRORS, onRetry = { vm.retryFile(t.id, onOpenDownloads) }) }
+            problems.forEach { t -> ProblemRow(t, canRetry = !shared && b.state == BatchState.COMPLETED_WITH_ERRORS, onRetry = { vm.retryFile(t.id, onOpenDownloads) }) }
         }
     }
 }
@@ -261,6 +266,12 @@ internal fun summaryLine(s: BatchSummary): String = buildList {
 internal fun isRetryable(r: FailureReason?) = r != FailureReason.GOOGLE_DOC && r != FailureReason.CANNOT_DOWNLOAD && r != FailureReason.EXISTS
 
 internal fun reasonText(t: FileTaskEntity): String {
+    if (t.fileId.startsWith(SHARE_ID_PREFIX)) return when (t.errorReason) {
+        FailureReason.EXISTS -> "Already in the folder (skipped)"
+        FailureReason.CHECKSUM -> "File verification failed. Share the file again."
+        FailureReason.GOOGLE_DOC, FailureReason.CANNOT_DOWNLOAD -> "Export a copy in the source app first."
+        else -> "Shared access has expired or the copy failed. Share the file again."
+    }
     val fromPicker = t.fileId.startsWith("content://")
     val why = if (fromPicker) when (t.errorReason) {
         FailureReason.FORBIDDEN, FailureReason.NOT_FOUND, FailureReason.AUTH ->

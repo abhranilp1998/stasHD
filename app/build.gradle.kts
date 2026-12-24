@@ -25,8 +25,8 @@ android {
         applicationId = "com.abhranil.stashd"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.4.0-rc.3"
+        versionCode = 8
+        versionName = "0.4.0-rc.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // TODO(cloud-setup): Web OAuth client ID. Empty placeholder = demo mode. Set stashd.webClientId in
         //   ~/.gradle/gradle.properties (never in the repo); it becomes BuildConfig.WEB_CLIENT_ID.
@@ -80,6 +80,8 @@ android {
             initWith(getByName("release"))
             matchingFallbacks += "release"
             signingConfig = signingConfigs.getByName("debug")
+            // Never enable direct Google access just because the host builds release APKs too.
+            buildConfigField("String", "WEB_CLIENT_ID", "\"\"")
             applicationIdSuffix = ".preview"
             versionNameSuffix = "-preview"
             resValue("string", "app_name", "Stashd Preview")

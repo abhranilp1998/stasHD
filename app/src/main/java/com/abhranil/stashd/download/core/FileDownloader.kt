@@ -76,8 +76,9 @@ class ChecksumMismatch(val expected: String, val actual: String) : IOException("
 /**
  * Downloads ONE Drive file into a [Destination], resumably. Knows nothing about batches or schedulers.
  *  - temp file `<final>.stashdpart`, renamed to the final name only after size + md5 checks pass;
- *  - resumes with Range from the temp file's length, after re-checking the remote fingerprint
- *    (size/md5/modifiedTime) — a changed file restarts from 0;
+ *  - resumes writes from the saved length after checking the remote fingerprint. With a source
+ *    checksum only the tail is requested. Otherwise read the source once, including the prefix;
+ *  - verifies the saved file after closing the writer, including any previously retained bytes;
  *  - a 200 to a Range request, a wrong Content-Range or a 416 short of the end restarts from 0;
  *  - free space is checked before each file (remaining bytes + margin); ENOSPC mid-write is reported as such.
  * Cancellation (pause) leaves the temp file in place for the next resume.
@@ -115,7 +116,7 @@ class FileDownloader(
             val completedMd5 = job.verifiedMd5 ?: expected.md5
             if (completedBytes != null && completedMd5 != null && dir.size(finalName) == completedBytes) {
                 val digest = MessageDigest.getInstance("MD5")
-                val hashed = digestRange(dir, finalName, 0, completedBytes, digest)
+                val hashed = digestFile(dir, finalName, digest)
                 if (hashed == completedBytes && digest.digest().toHex().equals(completedMd5, ignoreCase = true)) {
                     val uri = dir.uri(finalName)
                     if (uri != null) return@withContext FileOutcome.Done(finalName, uri, completedBytes, expected.md5 != null)
@@ -141,26 +142,28 @@ class FileDownloader(
             if (free < need + spaceMarginBytes) throw StorageError.InsufficientSpace(need, free)
         }
 
-        val md5 = try { if (offset > 0) resumeDigest(dir, tempName, offset) else MessageDigest.getInstance("MD5") }
-        catch (e: ChecksumMismatch) { listener.progress(0); throw e }
+        // A partial in a shared directory can change without changing length. Without a source
+        // checksum the reference must come from the entire source, never the existing partial.
+        val sourceDigest = if (expected.md5 == null) MessageDigest.getInstance("MD5") else null
         if (offset == 0L && job.md5State != null) listener.checkpoint(null)
 
         suspend fun discardRange() {
             dir.delete(tempName)
             offset = 0
-            md5.reset()
             listener.progress(0)
             listener.checkpoint(null)
         }
 
         var restarts = 0
         var mediaSize: Long? = null
+        var retained = offset
         while (true) {
             coroutineContext.ensureActive()
+            val requestOffset = if (sourceDigest == null) offset else 0L
             val download: DriveDownload? = try {
-                drive.openDownload(job.fileId, job.resourceKey, offset)
+                drive.openDownload(job.fileId, job.resourceKey, requestOffset)
             } catch (e: DriveError.RangeNotSatisfiable) {
-                if (expected.size == offset && (e.totalSize == null || e.totalSize == offset)) null
+                if (requestOffset > 0 && expected.size == offset && (e.totalSize == null || e.totalSize == offset)) null
                 else { if (restarts++ > 0) throw e; discardRange(); continue }
             } catch (e: DriveError.RangeMismatch) {
                 if (restarts++ > 0) throw e
@@ -168,38 +171,39 @@ class FileDownloader(
                 continue
             }
             if (download != null) download.use { d ->
-                if (d.offset == 0L && offset > 0) discardRange() // server ignored Range: start over
+                if (d.offset == 0L && requestOffset > 0) discardRange() // server ignored Range: start over
+                else if (d.offset != requestOffset) throw DriveError.RangeMismatch(requestOffset, d.offset.toString())
                 mediaSize = d.totalSize
-                offset = stream(d, dir, tempName, offset, md5, listener)
+                retained = offset
+                offset = cancellableRead(d::cancel) { copyStream(d, dir, tempName, retained, sourceDigest, listener) }
             }
             break
         }
 
-        val reportedSize = dir.size(tempName)
-        val actual = md5.digest().toHex()
-        // Picker sources may have no checksum and DocumentFile.length() reports 0 for an
-        // unknown length. Check the actual saved stream before exposing the final filename.
-        val writtenSize = if (expected.md5 == null || (reportedSize == 0L && offset > 0)) {
-            val saved = MessageDigest.getInstance("MD5")
-            val length = digestRange(dir, tempName, 0, Long.MAX_VALUE, saved)
-            val savedHash = saved.digest().toHex()
-            if (savedHash != actual) {
-                dir.delete(tempName)
-                listener.progress(0)
-                throw ChecksumMismatch(actual, savedHash)
+        if (sourceDigest != null && job.refreshOnStart) {
+            val after = RemoteFingerprint.of(fresh(job))
+            if (after.differsFrom(expected) || (after.size != null && after.size != offset)) {
+                discardRange()
+                listener.remoteChanged(after)
+                throw ChecksumMismatch("stable source", "source changed during transfer")
             }
-            length
-        } else reportedSize
+        }
+        // A successful write and matching length do not guarantee that the provider kept the
+        // correct bytes. Read back once, through EOF, even when Drive supplies a checksum.
+        val saved = MessageDigest.getInstance("MD5")
+        val writtenSize = digestFile(dir, tempName, saved)
+        lastResumeHashedBytes = minOf(retained, writtenSize)
+        val actual = saved.digest().toHex()
+        val reference = expected.md5 ?: checkNotNull(sourceDigest).digest().toHex()
         if ((expected.size != null && offset != expected.size) || (mediaSize != null && offset != mediaSize) || writtenSize != offset) {
-            dir.delete(tempName)
-            listener.progress(0)
-            throw ChecksumMismatch("${expected.size ?: mediaSize ?: offset} bytes", "${writtenSize ?: 0} bytes on disk")
+            val size = expected.size ?: mediaSize ?: offset
+            discardRange()
+            throw ChecksumMismatch("$size bytes", "$writtenSize bytes on disk")
         }
         val verified = expected.md5 != null
-        if (verified && !actual.equals(expected.md5, ignoreCase = true)) {
-            dir.delete(tempName)
-            listener.progress(0)
-            throw ChecksumMismatch(expected.md5!!, actual)
+        if (!actual.equals(reference, ignoreCase = true)) {
+            discardRange()
+            throw ChecksumMismatch(reference, actual)
         }
 
         if (dir.size(finalName) != null) { // something appeared under our name meanwhile
@@ -218,19 +222,29 @@ class FileDownloader(
         return meta
     }
 
-    private suspend fun stream(d: DriveDownload, dir: DestDir, temp: String, start: Long, md5: MessageDigest, listener: FileJobListener): Long = coroutineScope {
-        // await is cancellable even while the IO child is blocked in read. Cancel the underlying call
+    private suspend fun <T> cancellableRead(cancel: () -> Unit, read: suspend () -> T): T = coroutineScope {
+        // await is cancellable even while the IO child is blocked in read. Close the stream
         // before this scope waits for the child, so Pause/Cancel can finish and safely touch its files.
         val transfer = async(io) {
-            try { copyStream(d, dir, temp, start, md5, listener) }
+            try { read() }
             catch (e: Exception) { coroutineContext.ensureActive(); throw e }
         }
-        try { transfer.await() } catch (e: CancellationException) { d.cancel(); throw e }
+        try { transfer.await() } catch (e: CancellationException) { runCatching { cancel() }; throw e }
     }
 
-    private suspend fun copyStream(d: DriveDownload, dir: DestDir, temp: String, start: Long, md5: MessageDigest, listener: FileJobListener): Long {
-        var offset = start
+    private suspend fun copyStream(d: DriveDownload, dir: DestDir, temp: String, start: Long, sourceDigest: MessageDigest?, listener: FileJobListener): Long {
+        var offset = d.offset
         val buf = ByteArray(BUFFER)
+        // Hash the retained prefix from this same open source stream. Keep the destination
+        // untouched while reading it, including on a network failure or cancellation.
+        while (offset < start) {
+            coroutineContext.ensureActive()
+            val n = d.source.read(buf, 0, minOf(start - offset, buf.size.toLong()).toInt())
+            if (n == -1) return offset
+            checkNotNull(sourceDigest).update(buf, 0, n)
+            offset += n
+        }
+        coroutineContext.ensureActive()
         val out = storageAccess { dir.openWrite(temp, append = start > 0) }
         // Some providers only report a failed write on close. Keep source reads outside storageAccess.
         AutoCloseable { storageAccess { out.close() } }.use {
@@ -239,7 +253,7 @@ class FileDownloader(
                 val n = d.source.read(buf) // network IOExceptions propagate as retryable
                 if (n == -1) break
                 storageAccess { out.write(buf, 0, n) }
-                md5.update(buf, 0, n)
+                sourceDigest?.update(buf, 0, n)
                 offset += n
                 listener.progress(offset)
             }
@@ -248,42 +262,24 @@ class FileDownloader(
         return offset
     }
 
-    /**
-     * Hash the bytes actually on disk. A saved hash midstate cannot detect a changed/corrupt prefix;
-     * trusting it could report a valid Drive checksum for a corrupt file in a shared SAF directory.
-     */
-    internal suspend fun resumeDigest(dir: DestDir, temp: String, length: Long): MessageDigest {
-        val md5 = MessageDigest.getInstance("MD5")
-        lastResumeHashedBytes = digestRange(dir, temp, 0, length, md5)
-        if (lastResumeHashedBytes != length) {
-            dir.delete(temp)
-            throw ChecksumMismatch("$length partial bytes", "$lastResumeHashedBytes partial bytes")
-        }
-        return md5
-    }
-
-    /** For tests: bytes re-read from disk by the last [resumeDigest]. */
+    /** For tests: bytes of the retained prefix covered by the last saved-file digest. */
     @Volatile var lastResumeHashedBytes: Long = 0
         private set
 
-    private suspend fun digestRange(dir: DestDir, temp: String, from: Long, length: Long, md5: MessageDigest): Long = storageAccess {
-        if (length <= 0) return@storageAccess 0L
+    private suspend fun digestFile(dir: DestDir, temp: String, md5: MessageDigest): Long = storageAccess {
         dir.openRead(temp).use { input ->
-            var skip = from
-            while (skip > 0) {
-                coroutineContext.ensureActive()
-                val s = input.skip(skip)
-                if (s <= 0) { if (input.read() == -1) return@use 0L else skip-- } else skip -= s
+            cancellableRead(input::close) {
+                val buf = ByteArray(BUFFER)
+                var length = 0L
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val n = input.read(buf)
+                    if (n == -1) break
+                    md5.update(buf, 0, n)
+                    length += n
+                }
+                length
             }
-            val buf = ByteArray(BUFFER)
-            var left = length
-            while (left > 0) {
-                coroutineContext.ensureActive()
-                val n = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
-                if (n == -1) break
-                md5.update(buf, 0, n); left -= n
-            }
-            length - left
         }
     }
 

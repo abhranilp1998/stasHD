@@ -1,6 +1,6 @@
-# Phone testing — Stashd 0.4.0-rc.3
+# Phone testing — Stashd 0.4.0-rc.4
 
-Test the **real Stashd APK**, version code **7**, on both phones. Mark each result **Pass / Fail / Blocked**; explain blocked steps. Nothing below is pre-marked as passed. [Handbook](USER-GUIDE.md) · [Release](https://github.com/abhranilp1998/stasHD/releases).
+Test **Stashd Preview** code **8** for the preview checks. Record the version of the separately signed **Stashd** APK for the direct Drive checks. Mark each result **Pass / Fail / Blocked**; explain blocked steps. Nothing below is pre-marked as passed. [Handbook](USER-GUIDE.md) · [Release](https://github.com/abhranilp1998/stasHD/releases).
 
 | Device | Android / OS build | Installed Stashd version | Result |
 |---|---|---|---|
@@ -13,6 +13,11 @@ Test the **real Stashd APK**, version code **7**, on both phones. Mark each resu
 - [ ] Select multiple files and a nested folder in separate runs. Compare a zero-byte file and a binary to the originals. Repeat locally without network access.
 - [ ] Try a Drive file through the Android picker where offered. Record the provider and whether it offers folder selection.
 - [ ] Retry after interruption, deny notifications, reopen History, repeat with skip enabled, and remove a finished record. Check saved copies remain.
+
+- [ ] Update rc.3 Preview without uninstalling. Verify saved work remains accessible.
+- [ ] Share one file, then several files to Stashd Preview. Review before starting, check the completed bytes and confirm History asks for a new share to repeat.
+- [ ] Share a Drive link and try an unrelated URL. Only a valid Drive link offers to open externally. No file is queued by opening a link.
+- [ ] Interrupt a temporary share. After access expires, verify Stashd asks for a fresh share.
 
 ## Prepare for direct Drive testing
 

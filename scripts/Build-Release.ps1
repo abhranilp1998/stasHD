@@ -31,7 +31,8 @@ try {
     $certificate = Join-Path $projectDirectory 'docs\release-certificate.pem'
     $der = [Convert]::FromBase64String(((Get-Content -Raw -LiteralPath $certificate) -replace '-----[^-]+-----','' -replace '\s',''))
     $expectedDigest = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($der)).ToLowerInvariant()
-    $actualDigest = [regex]::Match(($signature -join "`n"), '(?im)^(?:Signer #\d+|V\d(?:\.\d+)? Signer): certificate SHA-256 digest: ([a-fA-F0-9]+)\s*$').Groups[1].Value.ToLowerInvariant()
+    # Build Tools 36 prints "Signer #1 certificate", older versions may include a colon.
+    $actualDigest = [regex]::Match(($signature -join "`n"), '(?im)^(?:Signer #1|V\d(?:\.\d+)? Signer):? certificate SHA-256 digest: ([a-f0-9]{64})\s*$').Groups[1].Value.ToLowerInvariant()
     if (($signature -join "`n") -notmatch 'Number of signers: 1\b') { throw 'The release APK must have exactly one signer.' }
     if ($actualDigest -ne $expectedDigest) { throw 'APK is not signed by the pinned permanent Stashd certificate.' }
     & (Get-StashdBuildTool 'zipalign.exe') -c -P 16 4 $apk

@@ -5,15 +5,22 @@ import android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.core.net.toUri
+import com.abhranil.stashd.data.db.ActiveBatchExists
 import com.abhranil.stashd.data.db.DownloadDao
+import com.abhranil.stashd.di.ApplicationScope
 import com.abhranil.stashd.download.core.DownloadController
 import com.abhranil.stashd.download.core.NewBatch
+import com.abhranil.stashd.download.core.PickedItem
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -23,6 +30,8 @@ class PickerGrants @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val dao: DownloadDao,
     private val controller: DownloadController,
+    private val documents: PickerRepository,
+    @param:ApplicationScope private val appScope: CoroutineScope,
 ) {
     private val lock = Mutex()
     private val resolver get() = context.contentResolver
@@ -42,6 +51,41 @@ class PickerGrants @Inject constructor(
             // create() can persist a paused batch before scheduling fails. Only Room knows
             // whether the new grants are still needed for recovery or a repeat download.
             withContext(NonCancellable) { pruneUnlocked() }
+        }
+    }
+
+    /** ACTION_SEND grants can expire at any time. Never persist these URIs or copy them to a cache. */
+    suspend fun startShared(batch: NewBatch): Long = lock.withLock {
+        require(batch.rootFolderId == SHARE_ROOT_ID && batch.picks.isNotEmpty())
+        dao.activeBatchId()?.let { throw ActiveBatchExists(it) }
+        val sources = mutableMapOf<String, Uri>()
+        val picks = batch.picks.distinctBy { it.item.id }.map { pick ->
+            require(!pick.item.isFolder && !pick.item.isShortcut)
+            val uri = pick.item.id.toUri()
+            val item = documents.sharedFile(uri)
+            val id = SHARE_ID_PREFIX + UUID.randomUUID()
+            sources[id] = uri
+            PickedItem(item.copy(id = id), emptyList())
+        }
+        val label = picks.singleOrNull()?.item?.name ?: "${picks.size} shared files"
+        dao.activeBatchId()?.let { throw ActiveBatchExists(it) }
+        documents.holdSharedFiles(sources)
+        var batchId: Long? = null
+        try {
+            controller.create(batch.copy(picks = picks, rootName = label)).also { batchId = it }
+        } finally {
+            // Scheduling can fail after a paused batch commits. Retain access for Resume, and
+            // drop the map as soon as the batch finishes or is cancelled, even away from the UI.
+            appScope.launch {
+                try {
+                    val id = batchId ?: dao.activeBatchId()?.takeIf { candidate ->
+                        dao.items(candidate).any { it.nodeId in sources }
+                    }
+                    if (id != null) dao.batch(id).first { it?.state?.isActive != true }
+                } finally {
+                    documents.releaseSharedFiles(sources)
+                }
+            }
         }
     }
 

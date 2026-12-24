@@ -60,7 +60,7 @@ class PickerGrantsTest {
         try {
             val dao = db.downloadDao()
             val controller = DownloadController(dao, scheduler, RunRegistry(), { error("No writes in this test") })
-            val grants = PickerGrants(context, dao, controller)
+            val grants = PickerGrants(context, dao, controller, PickerRepository(context), backgroundScope)
             fun request(path: String) = NewBatch(PICKER_ROOT_ID, path, listOf(PickedItem(folder(tree(path).toString()), emptyList())),
                 dest.toString(), keepStructure = true, wifiOnly = false, skipExisting = false)
             val first = grants.start(request("Source"))

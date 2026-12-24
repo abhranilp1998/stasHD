@@ -13,6 +13,7 @@ import com.abhranil.stashd.data.db.PauseReason
 import com.abhranil.stashd.data.db.StashdDatabase
 import com.abhranil.stashd.data.drive.DriveError
 import com.abhranil.stashd.data.drive.PICKER_ROOT_ID
+import com.abhranil.stashd.data.drive.SHARE_ROOT_ID
 import com.abhranil.stashd.download.core.ChecksumMismatch
 import com.abhranil.stashd.download.core.FailureDecision
 import com.abhranil.stashd.download.core.FailureDecision.Kind
@@ -76,6 +77,10 @@ class DownloadPolicyTest {
         assertEquals(SchedulerSelector.Kind.WORK_MANAGER, SchedulerSelector.preferred(35, picker))
         assertEquals(SchedulerSelector.Kind.WORK_MANAGER, SchedulerSelector.preferred(30, picker))
         assertEquals(NetworkType.UNMETERED, SchedulerSelector.requiredNetwork(picker.copy(wifiOnly = true)))
+        val shared = picker.copy(rootFolderId = SHARE_ROOT_ID)
+        assertEquals(NetworkType.NOT_REQUIRED, SchedulerSelector.requiredNetwork(shared))
+        assertEquals(SchedulerSelector.Kind.WORK_MANAGER, SchedulerSelector.preferred(35, shared))
+        assertEquals(NetworkType.UNMETERED, SchedulerSelector.requiredNetwork(shared.copy(wifiOnly = true)))
         val drive = picker.copy(rootFolderId = "drive-root")
         assertEquals(NetworkType.CONNECTED, SchedulerSelector.requiredNetwork(drive))
         assertEquals(SchedulerSelector.Kind.UIDT, SchedulerSelector.preferred(35, drive))

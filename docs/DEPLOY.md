@@ -1,5 +1,11 @@
 # Release acceptance
 
+## 0.4.0-rc.4 preview · 25 December 2026
+
+Version code 8 keeps the separate rc.3 preview identity. In pre-release testing, 247 local tests passed. Both debug and preview lint reported zero issues. The local packaging rehearsal verified the pinned preview signer, 16 KB APK and native alignment and seven files. The final package must be rebuilt after commit and CI.
+
+On an API 37 emulator with 16 KB pages, rc.3 copied an empty file, 27 bytes of text and an 8 MiB nested binary. The first rc.4 build installed over it. History retained the completed batch and the destination was available. Selecting the text and empty files together in Android Files and sharing to Stashd opened a review. Neither shared copy appeared before Start. Both completed and their SHA-256 values matched the originals. Only the picker batch offered a repeat. This exercise used the local provider and the pre-release APK. It does not establish Google account access.
+
 ## 0.4.0-rc.3 preview · 25 December 2026
 
 - Version code 7, package `com.abhranil.stashd.preview`, debug certificate, minified and non-debuggable. The existing signed Stashd installation is separate.

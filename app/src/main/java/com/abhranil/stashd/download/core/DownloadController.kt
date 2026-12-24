@@ -6,6 +6,8 @@ import com.abhranil.stashd.data.db.BatchState
 import com.abhranil.stashd.data.db.DownloadBatchEntity
 import com.abhranil.stashd.data.db.DownloadDao
 import com.abhranil.stashd.data.db.PauseReason
+import com.abhranil.stashd.data.drive.SHARE_ID_PREFIX
+import com.abhranil.stashd.data.drive.SHARE_ROOT_ID
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
@@ -82,6 +84,11 @@ class DownloadController(
     suspend fun create(req: NewBatch): Long {
         transitions.withLock {
             require(req.picks.isNotEmpty()) { "Nothing selected" }
+            if (req.rootFolderId == SHARE_ROOT_ID) {
+                require(req.picks.all { it.item.id.startsWith(SHARE_ID_PREFIX) && !it.item.isFolder && !it.item.isShortcut }) {
+                    "Shared files must use temporary source IDs."
+                }
+            }
             val id = dao.createBatch(
                 DownloadBatchEntity(
                     rootFolderId = req.rootFolderId, rootName = req.rootName, destTreeUri = req.destTreeUri,
@@ -147,7 +154,7 @@ class DownloadController(
     suspend fun retryFailed(batchId: Long) {
         transitions.withLock {
             val b = dao.batchOnce(batchId) ?: return
-            if (b.state != BatchState.COMPLETED_WITH_ERRORS) return
+            if (b.state != BatchState.COMPLETED_WITH_ERRORS || b.rootFolderId == SHARE_ROOT_ID) return
             if (!dao.activateRetry(batchId)) return
             scheduleSafely(batchId)
         }
@@ -158,7 +165,7 @@ class DownloadController(
         transitions.withLock {
             val t = dao.task(taskId) ?: return
             val b = dao.batchOnce(t.batchId) ?: return
-            if (b.state != BatchState.COMPLETED_WITH_ERRORS) return
+            if (b.state != BatchState.COMPLETED_WITH_ERRORS || b.rootFolderId == SHARE_ROOT_ID) return
             if (!dao.activateRetry(b.id, taskId)) return
             scheduleSafely(b.id)
         }
@@ -171,7 +178,7 @@ class DownloadController(
     suspend fun restart(batchId: Long): Long? {
         transitions.withLock {
             val b = dao.batchOnce(batchId) ?: return null
-            if (b.state.isActive) return null
+            if (b.state.isActive || b.rootFolderId == SHARE_ROOT_ID) return null
             val items = dao.items(batchId)
             if (items.isEmpty()) return null
             val id = dao.createBatch(

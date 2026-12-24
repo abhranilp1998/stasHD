@@ -1,20 +1,25 @@
-# Stashd handbook — 0.4.0-rc.3
+# Stashd handbook — 0.4.0-rc.4
 
 Stashd saves selected Google Drive files and folders to your Android phone. It creates local copies and leaves Drive originals unchanged. It is not automatic sync or a complete Drive backup.
 
 ## Android picker and preview
 
-Install **Stashd Preview** beside the main app for early testing. This separate app uses a debug certificate. It opens **Save a copy** immediately. In the main rc.3 app, tap **Choose files without signing in** or **Choose files with Android**.
+Install **Stashd Preview** beside the main app for early testing. This separate app uses a debug certificate. It opens **Save a copy** immediately. Update over rc.3 Preview to keep History and the saved destination.
 
 1. Tap **Files** to select one or more files. Open the Android file picker menu and choose a connected storage provider. To copy a folder and its subfolders, tap **Folder** instead. Providers can limit selection to individual files.
 2. Choose a writable destination outside the source folder. Enable **Unmetered networks only** to wait for a suitable network. Local copies can run offline when this option is off.
 3. Tap **Start download**. Use **Downloads** for progress or **History** to view and retry saved work. Files that cannot resume safely restart at the beginning.
 
-Stashd retains read access to selected sources for retry and repeat downloads. Removing the last corresponding History record releases source-only access. Saved files remain in the destination. Picker-only builds do not offer pasted Drive links or Google sign-in.
+Stashd retains read access to selected sources for retry and repeat downloads. Removing the last corresponding History record releases source-only access. Saved files remain in the destination. For a local copy, choose a folder on this phone. A cloud destination may sync copies to your account. When a source lacks a checksum, Resume reads the whole source to verify the saved file. This can use additional network data.
+
+## Share or open a link in Preview
+
+- From another app, select up to 100 files and choose **Share** or **Send a copy** if offered. Select **Stashd Preview**, check the files and destination, then tap **Start download**. Keep Stashd open. The sending app controls temporary access, and the transfer can use your current network. If interrupted and access is lost, cancel any active batch and share again. Completed shares stay in History for viewing. To repeat, share again.
+- Tap **Open a Drive link** and paste a drive.google.com file or folder link, or share a link to Stashd Preview. Tap **Open in Drive or browser**. Select the actual files through **Files** or send copies back. Opening a link by itself starts no download. Stashd Preview never asks you to sign in to Google.
 
 ## Install or update the main app
 
-1. On your phone, open [GitHub Releases](https://github.com/abhranilp1998/stasHD/releases) and choose the regular Stashd APK for direct Drive links. The main rc.3 build uses version code **7** once signed and published.
+1. On your phone, open [GitHub Releases](https://github.com/abhranilp1998/stasHD/releases) and choose the regular Stashd APK for direct Drive links. The [rc.2 Drive candidate](https://github.com/abhranilp1998/stasHD/releases/tag/v0.4.0-rc.2) has its own installation and sign-in requirements.
 2. Open the APK. If Android asks, permit installation from the browser/file manager you used. Install over your existing release to keep history and the queue.
 3. If Android reports a conflicting package/signature, stop before uninstalling. A debug APK may use another signing key; uninstalling or clearing app data loses its history and queue. Shared downloaded files are separate.
 

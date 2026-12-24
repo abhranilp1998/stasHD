@@ -13,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -38,6 +39,12 @@ import com.abhranil.stashd.download.core.NewBatch
 import com.abhranil.stashd.download.core.PickedItem
 import com.abhranil.stashd.download.worker.DownloadNotifier.Companion.formatBytes
 import com.abhranil.stashd.ui.components.Overline
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.res.painterResource
+import com.abhranil.stashd.R
+import com.abhranil.stashd.ui.theme.StashdThemeExt
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.SharingStarted
@@ -61,19 +68,47 @@ class PickerViewModel @Inject constructor(
     var blockedBy by mutableStateOf<Long?>(null)
         private set
 
-    // Until Start, only the temporary read permission from the system picker is needed.
-    fun select(uris: List<Uri>) {
+    var shared by mutableStateOf(false)
+        private set
+    var showLink by mutableStateOf(false)
+    var link by mutableStateOf("")
+
+    fun receive(share: IncomingShare) {
+        if (busy) {
+            error = "Still processing your selection. Share again when it finishes."
+            return
+        }
+        selection = emptyList()
+        blockedBy = null
+        shared = false
+        error = null
+        link = ""
+        showLink = false
+        when (share) {
+            is IncomingShare.Files -> select(share.uris, fromShare = true)
+            is IncomingShare.Link -> { link = share.url; showLink = true }
+            is IncomingShare.Invalid -> error = share.message
+        }
+    }
+
+    fun select(uris: List<Uri>) = select(uris, fromShare = false)
+    private fun select(uris: List<Uri>, fromShare: Boolean) {
         if (busy || uris.isEmpty()) return
+        shared = fromShare
+        showLink = false
+        link = ""
         busy = true
         error = null
         blockedBy = null
         selection = emptyList()
         viewModelScope.launch {
             try {
-                selection = uris.distinct().map { documents.fileMetadata(it.toString(), null) }
+                selection = uris.distinct().map {
+                    if (fromShare) documents.sharedFile(it) else documents.fileMetadata(it.toString(), null)
+                }
             } catch (e: CancellationException) { throw e }
-            catch (e: DriveError.Forbidden) { error = e.message }
-            catch (_: Exception) { error = "Couldn’t read this selection. Check the file provider and choose again." }
+            catch (e: DriveError.Forbidden) { error = e.message; shared = false }
+            catch (_: Exception) { shared = false; error = "Couldn’t read this selection. Check the file provider and choose again." }
             finally { busy = false }
         }
     }
@@ -100,19 +135,22 @@ class PickerViewModel @Inject constructor(
             try {
                 dao.activeBatchId()?.let { throw ActiveBatchExists(it) }
                 val batch = NewBatch(
-                    PICKER_ROOT_ID, selection.singleOrNull()?.name ?: "${selection.size} selected files",
+                    if (shared) SHARE_ROOT_ID else PICKER_ROOT_ID, selection.singleOrNull()?.name ?: "${selection.size} selected files",
                     selection.map { PickedItem(it, emptyList()) }, dest, keepStructure = true,
-                    wifiOnly = unmetered, skipExisting = skipExisting,
+                    wifiOnly = !shared && unmetered, skipExisting = skipExisting,
                 )
-                val id = grants.start(batch)
+                val id = if (shared) grants.startShared(batch) else grants.start(batch)
+                shared = false
                 selection = emptyList()
                 onStarted(id)
             } catch (e: CancellationException) { throw e }
             catch (e: ActiveBatchExists) {
                 blockedBy = e.batchId
                 error = "Finish or cancel the active download first."
+            } catch (e: DriveError.Forbidden) {
+                error = e.message
             } catch (_: SecurityException) {
-                error = "Android couldn’t keep read access. Choose the source again or use another file provider."
+                error = if (shared) "Access expired. Share the files again." else "Android couldn’t keep read access. Choose the source again or use another file provider."
             } catch (_: Exception) {
                 blockedBy = dao.activeBatchId()
                 error = "Couldn’t start this download. Check Downloads before trying again."
@@ -127,11 +165,16 @@ fun PickerScreen(
     onDownloads: (Long?) -> Unit,
     onHistory: () -> Unit,
     onHelp: () -> Unit,
-    onDrive: (() -> Unit)?,
+    incomingShare: IncomingShare?,
+    onShareHandled: (IncomingShare) -> Unit,
     vm: PickerViewModel = hiltViewModel(),
 ) {
+    LaunchedEffect(incomingShare) {
+        incomingShare?.let { vm.receive(it); onShareHandled(it) }
+    }
     val settings by vm.settings.collectAsState()
     val context = LocalContext.current
+    val preview = BuildConfig.BUILD_TYPE == "preview"
     val selected = vm.selection
     val dest = settings.lastDestTreeUri
     var unmetered by rememberSaveable { mutableStateOf(false) }
@@ -148,8 +191,11 @@ fun PickerScreen(
             } catch (_: SecurityException) { vm.error = "Choose a writable folder that allows lasting access." }
         }
     }
+    var awaitingPermission by remember { mutableStateOf<List<DriveItem>?>(null, referentialEqualityPolicy()) }
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        vm.start(unmetered, skip, onDownloads)
+        // Only start the selection the user actually reviewed.
+        if (awaitingPermission === vm.selection) vm.start(unmetered, skip, onDownloads)
+        awaitingPermission = null
     }
     fun launchPicker(action: () -> Unit) {
         try { action() }
@@ -157,30 +203,50 @@ fun PickerScreen(
         catch (_: SecurityException) { vm.error = "Your device blocked the Android file picker." }
     }
     Scaffold(topBar = {
-        StashdTopBar("Stashd", onBack, actions = {
+        if (onBack == null) Row(
+            Modifier.fillMaxWidth().wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = 640.dp).fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 8.dp, top = 10.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(Brush.linearGradient(StashdThemeExt.colors.progressGradient)),
+                contentAlignment = Alignment.Center) {
+                Icon(painterResource(R.drawable.ic_stashd_mark), null, Modifier.size(23.dp), tint = MaterialTheme.colorScheme.onPrimary)
+            }
+            Spacer(Modifier.width(10.dp))
+            Text("Stashd", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleLarge)
+            IconButton(onClick = { onDownloads(null) }) { Icon(Icons.Rounded.Downloading, "Downloads") }
+            IconButton(onClick = onHistory) { Icon(Icons.Rounded.History, "History") }
+            IconButton(onClick = onHelp) { Icon(Icons.Rounded.Info, "Help and permissions") }
+        } else StashdTopBar("Stashd", onBack, actions = {
             IconButton(onClick = { onDownloads(null) }) { Icon(Icons.Rounded.Downloading, "Downloads") }
             IconButton(onClick = onHistory) { Icon(Icons.Rounded.History, "History") }
             IconButton(onClick = onHelp) { Icon(Icons.Rounded.Info, "Help and permissions") }
         })
-    }) { padding ->
+    }, containerColor = MaterialTheme.colorScheme.background) { padding ->
         Column(
-            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(20.dp),
+            Modifier.fillMaxSize().padding(padding).wrapContentWidth(Alignment.CenterHorizontally)
+                .widthIn(max = 640.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            if (BuildConfig.BUILD_TYPE == "preview") Overline("Android preview", color = MaterialTheme.colorScheme.primary)
-            Text("Save a copy", style = MaterialTheme.typography.headlineMedium)
-            Text("Choose files from your phone or a connected app like Google Drive. Open the picker’s menu to switch locations.",
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (preview) Overline("Android preview", color = MaterialTheme.colorScheme.primary)
+            Text(if (vm.shared && selected.isNotEmpty()) "Review shared files" else "Save a copy", style = MaterialTheme.typography.displayMedium)
+            Text(if (vm.shared && selected.isNotEmpty()) "Keep Stashd open until the copy finishes. Shared access is temporary. To copy again, share the files again."
+                else "Select files on this device or open the Files menu for connected apps like Google Drive.",
+                style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            vm.blockedBy?.let { id -> OutlinedButton(onClick = { onDownloads(id) }) { Text("Open active download") } }
             Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, MaterialTheme.shapes.large).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Overline("1   Source")
+                Overline("01    Source", color = MaterialTheme.colorScheme.primary)
                 if (selected.isEmpty()) {
-                    Text("Select one or more files, or a folder with its subfolders. Some providers only offer files.", style = MaterialTheme.typography.bodyMedium)
+                    Text("Choose files or a folder with its subfolders.", style = MaterialTheme.typography.bodyMedium)
                 } else {
-                    selected.take(3).forEach { item ->
+                    var showAll by remember(selected) { mutableStateOf(false) }
+                    (if (showAll) selected else selected.take(3)).forEach { item ->
                         Text(item.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
-                    if (selected.size > 3) Text("+ ${selected.size - 3} more")
+                    if (selected.size > 3) TextButton(onClick = { showAll = !showAll }) {
+                        Text(if (showAll) "Show fewer" else "Show all ${selected.size} files")
+                    }
                     Text(when {
                         selected.any { it.isFolder } -> "Includes subfolders. Empty folders are skipped."
                         selected.any { it.size == null } -> "${selected.size} selected · size unavailable"
@@ -188,26 +254,24 @@ fun PickerScreen(
                     }, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(onClick = { launchPicker { files.launch(arrayOf("*/*")) } }, enabled = !vm.busy, modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Rounded.Description, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Files")
-                    }
-                    OutlinedButton(onClick = { launchPicker { folder.launch(null) } }, enabled = !vm.busy, modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Rounded.Folder, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Folder")
-                    }
+                    SourceButton("Files", Icons.Rounded.Description, !vm.busy, Modifier.weight(1f)) { launchPicker { files.launch(arrayOf("*/*")) } }
+                    SourceButton("Folder", Icons.Rounded.Folder, !vm.busy, Modifier.weight(1f)) { launchPicker { folder.launch(null) } }
                 }
+                if (preview && selected.isEmpty()) DriveHandoff(vm)
             }
             Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, MaterialTheme.shapes.large).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Overline("2   Save to")
-                if (dest != null) Text(Uri.decode(dest).substringAfter("/tree/").replaceFirst("primary:", "Internal storage / "), style = MaterialTheme.typography.titleSmall)
+                Overline("02    Save to", color = MaterialTheme.colorScheme.primary)
+                if (dest == null) Text("Choose a separate folder for your copies.", style = MaterialTheme.typography.bodyMedium)
+                else Text(Uri.decode(dest).substringAfter("/tree/").replaceFirst("primary:", "Internal storage / "), style = MaterialTheme.typography.titleSmall)
                 OutlinedButton(onClick = { launchPicker { destination.launch(null) } }, enabled = !vm.busy, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Rounded.FolderOpen, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
                     Text(if (dest == null) "Choose destination" else "Change destination")
                 }
             }
-            PickerOption("Unmetered networks only", unmetered) { unmetered = it }
+            if (!vm.shared) PickerOption("Unmetered networks only", unmetered) { unmetered = it }
             PickerOption("Skip matching names and sizes", skip) { skip = it }
-            vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            vm.blockedBy?.let { id -> OutlinedButton(onClick = { onDownloads(id) }) { Text("Open active download") } }
             if (vm.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             Button(
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
@@ -215,14 +279,16 @@ fun PickerScreen(
                 onClick = {
                     if (Build.VERSION.SDK_INT >= 33 && !settings.notificationsAsked &&
                         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                        awaitingPermission = selected
                         vm.notificationRequested()
                         notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
                     } else vm.start(unmetered, skip, onDownloads)
                 },
             ) { Text("Start download") }
-            Text("Stashd keeps read access for retries while the download is in History. It writes copies and temporary files to your chosen destination. Notifications are optional.",
+            Text(if (vm.shared) "Your destination may sync copies to the cloud. The sending app controls access. Notifications are optional."
+                else "Stashd keeps read access for retries while your selection is in History. Your destination may sync files to the cloud. Notifications are optional.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            onDrive?.let { OutlinedButton(onClick = it, modifier = Modifier.fillMaxWidth()) { Text("Open a Google Drive link") } }
+
         }
     }
 }
@@ -233,5 +299,63 @@ private fun PickerOption(label: String, enabled: Boolean, onChange: (Boolean) ->
         verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
         Switch(checked = enabled, onCheckedChange = null)
+    }
+}
+
+@Composable
+private fun SourceButton(
+    label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, enabled: Boolean,
+    modifier: Modifier, onClick: () -> Unit,
+) {
+    FilledTonalButton(
+        onClick = onClick, enabled = enabled, modifier = modifier.heightIn(min = 56.dp),
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 12.dp), shape = MaterialTheme.shapes.medium,
+        colors = ButtonDefaults.filledTonalButtonColors(containerColor = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer),
+    ) {
+        Icon(icon, null, Modifier.size(22.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(label)
+    }
+}
+
+@Composable
+private fun DriveHandoff(vm: PickerViewModel) {
+    val context = LocalContext.current
+    TextButton(onClick = { vm.showLink = !vm.showLink; vm.link = ""; vm.error = null },
+        enabled = !vm.busy, modifier = Modifier.fillMaxWidth()) {
+        Icon(Icons.Rounded.Link, null, Modifier.size(20.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(if (vm.showLink) "Close link" else "Open a Drive link")
+    }
+    if (!vm.showLink) return
+    val target = remember(vm.link) { driveHandoffUrl(vm.link) }
+    Text("Opens outside Stashd. To save a copy, share the actual files back to Stashd Preview or select them with Files. A link alone doesn’t grant access.",
+        style = MaterialTheme.typography.bodyMedium)
+    OutlinedTextField(
+        value = vm.link, onValueChange = { vm.link = it; vm.error = null },
+        label = { Text("Drive file or folder link") },
+        singleLine = true, modifier = Modifier.fillMaxWidth(),
+        isError = vm.link.isNotBlank() && target == null,
+    )
+    if (vm.link.isNotBlank() && target == null) Text("Use a drive.google.com file or folder link.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+    Button(onClick = {
+        if (target != null) {
+            val intent = Intent(Intent.ACTION_VIEW, target.toUri()).addCategory(Intent.CATEGORY_BROWSABLE)
+            try {
+                context.startActivity(intent)
+                vm.link = ""
+                vm.showLink = false
+            } catch (_: android.content.ActivityNotFoundException) {
+                vm.error = "Enable Google Drive or a browser to open this link."
+            } catch (_: SecurityException) {
+                vm.error = "Android blocked this link. Open it from Drive instead."
+            }
+        }
+    }, enabled = target != null, modifier = Modifier.fillMaxWidth()) {
+        Text("Open in Drive or browser")
+        Spacer(Modifier.width(8.dp))
+        Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, Modifier.size(18.dp))
     }
 }

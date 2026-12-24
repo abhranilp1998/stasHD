@@ -192,7 +192,7 @@ fun WelcomeScreen(onSignedIn: () -> Unit, onPickDocuments: () -> Unit, onHelp: (
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text("Before your first download", style = MaterialTheme.typography.titleMedium)
-            Text("Google sign-in identifies your account. Drive access lets Stashd read and download files; it cannot change your Drive originals. Google grants read access across Drive, while Stashd downloads only your selections.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Stashd saves your email and folder details on this phone. Google grants read access across Drive so you can browse folders. Stashd downloads only your selections. A cloud destination may sync copies.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
         Spacer(Modifier.height(24.dp))
@@ -234,7 +234,7 @@ fun WelcomeScreen(onSignedIn: () -> Unit, onPickDocuments: () -> Unit, onHelp: (
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.Lock, null, tint = StashdThemeExt.colors.muted, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(8.dp))
-            Text("Read-only access. Your Drive files are never changed.", style = MaterialTheme.typography.labelMedium, color = StashdThemeExt.colors.muted)
+            Text("Read-only access to Drive originals.", style = MaterialTheme.typography.labelMedium, color = StashdThemeExt.colors.muted)
         }
     }
 }

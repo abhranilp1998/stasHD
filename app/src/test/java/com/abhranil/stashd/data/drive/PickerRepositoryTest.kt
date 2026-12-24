@@ -12,8 +12,14 @@ import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import androidx.test.core.app.ApplicationProvider
+import com.abhranil.stashd.download.core.ChecksumMismatch
+import com.abhranil.stashd.download.core.FileDownloader
+import com.abhranil.stashd.download.core.FileJob
+import com.abhranil.stashd.download.core.FileJobListener
 import com.abhranil.stashd.download.core.PickedItem
+import com.abhranil.stashd.download.core.RemoteFingerprint
 import com.abhranil.stashd.download.core.SelectionExpander
+import com.abhranil.stashd.download.storage.FileTreeDestination
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -68,6 +74,47 @@ class PickerRepositoryTest {
         }
         try { repo.openDownload(file.toString(), null, 9).close(); fail() }
         catch (e: DriveError.RangeNotSatisfiable) { assertEquals(8L, e.totalSize) }
+    }
+
+    @Test fun changedPartialCannotBePublishedEvenWithStableProviderSizeAndTimestamp() = runTest {
+        val dir = File(provider.file.parentFile, "resume").apply { mkdirs() }
+        val partial = File(dir, "song.bin.stashdpart").apply { writeText("abX") }
+        val listener = RecordingListener()
+        try {
+            FileDownloader(repo).download(pendingJob(), FileTreeDestination(dir) { null }, listener)
+            fail("a replaced prefix was accepted")
+        } catch (_: ChecksumMismatch) {}
+        assertFalse(File(dir, "song.bin").exists())
+        assertFalse(partial.exists())
+        assertEquals(0L, listener.last)
+        FileDownloader(repo).download(pendingJob(), FileTreeDestination(dir) { null }, listener)
+        assertEquals("abcdefgh", File(dir, "song.bin").readText())
+    }
+
+    @Test fun sourceChangedDuringReadCannotBePublished() = runTest {
+        val dir = File(provider.file.parentFile, "changed").apply { mkdirs() }
+        val listener = RecordingListener { if (it > 0) provider.modified = 43L }
+        try {
+            FileDownloader(repo).download(pendingJob(), FileTreeDestination(dir) { null }, listener)
+            fail("a changed source was accepted")
+        } catch (_: ChecksumMismatch) {}
+        assertEquals(43L, listener.changed?.modifiedTime)
+        assertEquals(0L, listener.last)
+        assertFalse(File(dir, "song.bin").exists())
+        assertFalse(File(dir, "song.bin.stashdpart").exists())
+    }
+
+    private fun pendingJob() = FileJob(
+        1, file.toString(), null, emptyList(), "song.bin", RemoteFingerprint(8L, null, 42L),
+        finalName = "song.bin", tempName = "song.bin.stashdpart", refreshOnStart = true,
+    )
+
+    private class RecordingListener(val onProgress: (Long) -> Unit = {}) : FileJobListener {
+        var last = -1L
+        var changed: RemoteFingerprint? = null
+        override suspend fun namesClaimed(finalName: String, tempName: String) = Unit
+        override suspend fun remoteChanged(now: RemoteFingerprint) { changed = now }
+        override suspend fun progress(bytesDone: Long) { last = bytesDone; onProgress(bytesDone) }
     }
 
     @Test fun unknownSizeOrModifiedTimeRestartsAtByteZero() = runTest {

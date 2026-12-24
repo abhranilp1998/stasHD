@@ -2,6 +2,7 @@ package com.abhranil.stashd
 
 import android.content.Intent
 import android.os.Bundle
+import com.abhranil.stashd.data.drive.IncomingShare
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -20,13 +21,14 @@ import androidx.compose.runtime.getValue
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+    private val incomingShare = MutableStateFlow<IncomingShare?>(null)
     private val requestedDownload = MutableStateFlow<Long?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT), navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         // Restore only a notification request that was still waiting for a resumed Downloads screen.
-        if (savedInstanceState == null) handleResume(intent)
+        if (savedInstanceState == null) handleIncoming(intent)
         else if (savedInstanceState.containsKey(PENDING_DOWNLOAD)) {
             requestedDownload.value = savedInstanceState.getLong(PENDING_DOWNLOAD)
         }
@@ -35,7 +37,11 @@ class MainActivity : ComponentActivity() {
             StashdTheme(darkTheme = true) {
                 Surface(Modifier.fillMaxSize()) {
                     val requested by requestedDownload.collectAsState()
-                    StashdNavHost(requestedDownload = requested, onDownloadRequestHandled = { requestedDownload.value = null })
+                    val share by incomingShare.collectAsState()
+                    StashdNavHost(
+                        requestedDownload = requested, onDownloadRequestHandled = { requestedDownload.value = null },
+                        incomingShare = share, onShareHandled = { incomingShare.compareAndSet(it, null) },
+                    )
                 }
             }
         }
@@ -49,11 +55,20 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleResume(intent)
+        handleIncoming(intent)
     }
 
     /** Route notification actions to Downloads; its resumed UI handles consent and scheduling. */
-    private fun handleResume(intent: Intent?) {
+    private fun handleIncoming(intent: Intent?) {
+        if (intent != null && BuildConfig.BUILD_TYPE == "preview") {
+            IncomingShare.read(intent)?.let { share ->
+                requestedDownload.value = null
+                incomingShare.value = share
+                // Never give the sender's flags, nested intents or extras to the navigation graph.
+                setIntent(Intent(this, MainActivity::class.java))
+                return
+            }
+        }
         if (intent?.action != DownloadNotifier.ACTION_RESUME_IN_APP && intent?.action != DownloadNotifier.ACTION_OPEN_DOWNLOADS) return
         val resume = intent.action == DownloadNotifier.ACTION_RESUME_IN_APP
         val id = intent.getLongExtra(DownloadActionReceiver.EXTRA_BATCH_ID, 0L)

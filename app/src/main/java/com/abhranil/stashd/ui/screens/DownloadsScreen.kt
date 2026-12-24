@@ -15,6 +15,8 @@ import com.abhranil.stashd.data.auth.DriveAuthorizer
 import com.abhranil.stashd.data.auth.SelectedAccount
 import com.abhranil.stashd.data.drive.DriveMode
 import com.abhranil.stashd.data.drive.PICKER_ROOT_ID
+import com.abhranil.stashd.data.drive.SHARE_ROOT_ID
+import com.abhranil.stashd.data.drive.isAndroidSource
 import com.abhranil.stashd.data.drive.isInsideSource
 import com.abhranil.stashd.ui.components.rememberConsentLauncher
 import kotlinx.coroutines.CancellationException
@@ -131,7 +133,7 @@ class DownloadsViewModel @Inject constructor(
             val b = dao.batchOnce(id) ?: return@launch
             if (b.state != BatchState.PAUSED) return@launch
             _signInRequired.value = false
-            val requiresGoogle = b.rootFolderId != PICKER_ROOT_ID
+            val requiresGoogle = !b.rootFolderId.isAndroidSource()
             if (requiresGoogle && !DriveMode.useFake && account.email() == null) {
                 _signInRequired.value = true
                 _error.value = "Sign in to Google before resuming this download."
@@ -273,7 +275,7 @@ fun DownloadsScreen(
                 Text("$cleanupCount unfinished files still need cleanup. Completed files are safe.")
                 androidx.compose.material3.TextButton(onClick = onHelp) { Text("Restore access and retry cleanup") }
             }
-            if (preferences.guideStep < 6 && b.rootFolderId != PICKER_ROOT_ID) item {
+            if (preferences.guideStep < 6 && !b.rootFolderId.isAndroidSource()) item {
                 GuideCard(if (b.state.isActive) 4 else 5, onSkip = vm::hideGuide)
             }
             item {
@@ -338,8 +340,8 @@ fun DownloadsScreen(
                             else Button(enabled = !busy, onClick = vm::resume, modifier = Modifier.weight(1f)) { Text("Resume") }
                             OutlinedButton(enabled = !busy, onClick = vm::cancel) { Text("Cancel") }
                         }
-                        BatchState.COMPLETED_WITH_ERRORS -> Button(enabled = !busy, onClick = vm::retryFailed, modifier = Modifier.weight(1f)) { Text("Retry failed files") }
-                        BatchState.FAILED, BatchState.CANCELLED -> Button(onClick = { vm.restart(onRestarted) }, modifier = Modifier.weight(1f)) { Text("Download again") }
+                        BatchState.COMPLETED_WITH_ERRORS -> if (b.rootFolderId != SHARE_ROOT_ID) Button(enabled = !busy, onClick = vm::retryFailed, modifier = Modifier.weight(1f)) { Text("Retry failed files") }
+                        BatchState.FAILED, BatchState.CANCELLED -> if (b.rootFolderId != SHARE_ROOT_ID) Button(onClick = { vm.restart(onRestarted) }, modifier = Modifier.weight(1f)) { Text("Download again") }
                         else -> Unit
                     }
                 }
@@ -347,13 +349,17 @@ fun DownloadsScreen(
             if (b.state == BatchState.COMPLETED || b.state == BatchState.COMPLETED_WITH_ERRORS) item {
                 Text(when {
                     totals == null -> "Checking saved files…"
-                    (totals?.doneFiles ?: 0) > 0 -> "Saved locally. Your original files are unchanged."
+                    (totals?.doneFiles ?: 0) > 0 -> "Saved to your chosen folder. Originals are unchanged."
                     else -> "No new files were saved. Check History for skipped items and failures."
                 }, style = MaterialTheme.typography.bodyMedium)
             }
             error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
-            if (b.state.isActive) item {
-                val pauseHelp = if (b.rootFolderId == PICKER_ROOT_ID)
+            if (b.rootFolderId == SHARE_ROOT_ID) item {
+                Text(if (b.state.isActive) "Keep Stashd open. Shared access can expire. If it does, cancel and share the files again."
+                    else "To copy these files again, share them from the original app.",
+                    style = MaterialTheme.typography.bodyMedium)
+            } else if (b.state.isActive) item {
+                val pauseHelp = if (b.rootFolderId.isAndroidSource())
                     "Pause keeps partial files. Resume may restart a file if its provider cannot continue from the saved position."
                 else "Pause keeps partial files and resumes where it stopped."
                 Text(
@@ -369,7 +375,7 @@ fun DownloadsScreen(
                 items(failed, key = { it.id }) { t ->
                     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, StashdRadii.listCard).padding(12.dp)) {
                         Text((t.dirSegments + (t.finalName ?: t.plannedName)).joinToString("/"), style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        val reason = if (b.rootFolderId == PICKER_ROOT_ID) reasonText(t)
+                        val reason = if (b.rootFolderId.isAndroidSource()) reasonText(t)
                         else "${t.errorReason?.name?.lowercase()?.replace('_', ' ') ?: "error"}: ${t.errorMessage.orEmpty()}"
                         Text(reason, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
                     }
@@ -405,7 +411,7 @@ private fun stateLabel(b: DownloadBatchEntity, live: ProgressSnapshot?): String 
         PauseReason.STORAGE_FULL -> "paused \u00b7 storage full"
         PauseReason.DESTINATION_REVOKED -> "paused \u00b7 folder access lost"
         PauseReason.NEEDS_CONSENT, PauseReason.AUTH ->
-            if (b.rootFolderId == PICKER_ROOT_ID) "paused" else "paused \u00b7 sign in again"
+            if (b.rootFolderId.isAndroidSource()) "paused" else "paused \u00b7 sign in again"
         PauseReason.SYSTEM -> "paused by system"
         PauseReason.USER, null -> "paused"
     }

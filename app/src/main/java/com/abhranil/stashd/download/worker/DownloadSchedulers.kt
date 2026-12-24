@@ -18,7 +18,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.abhranil.stashd.data.db.DownloadBatchEntity
-import com.abhranil.stashd.data.drive.PICKER_ROOT_ID
+import com.abhranil.stashd.data.drive.isAndroidSource
 import com.abhranil.stashd.download.core.DownloadScheduler
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.concurrent.TimeUnit
@@ -32,7 +32,7 @@ object SchedulerSelector {
     // A local document can be copied offline. UIDT requires a network, so use unconstrained work for it.
     fun requiredNetwork(batch: DownloadBatchEntity): NetworkType = when {
         batch.wifiOnly -> NetworkType.UNMETERED
-        batch.rootFolderId == PICKER_ROOT_ID -> NetworkType.NOT_REQUIRED
+        batch.rootFolderId.isAndroidSource() -> NetworkType.NOT_REQUIRED
         else -> NetworkType.CONNECTED
     }
 

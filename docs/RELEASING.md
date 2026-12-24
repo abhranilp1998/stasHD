@@ -4,13 +4,26 @@ Stashd is distributed as an APK through [GitHub Releases](https://github.com/abh
 
 ## Preview distribution
 
-For an Android picker preview use `./gradlew testDebugUnitTest lintDebug lintPreview assemblePreview` with no Web client ID configured. The APK is `app/build/outputs/apk/preview/app-preview.apk`. It is minified, non-debuggable and signed with the local debug certificate. Keep the same certificate for updates to this preview. Check package, signing certificate, alignment and asset hashes. Publish under a separate `-preview` prerelease tag with [preview notes](releases/preview.md) and identify the signer in build information. The permanent release scripts below are reserved for the two permanent-key packages.
+The Android picker and sharing preview has its own package and signer. For an in-place update from rc.3, use the original preview build machine and its existing Android debug keystore. The preview certificate's SHA-256 digest is `e044c94c7435b155825b4bded3159f21536a6f1823cc1a56e1a33fc2c278432b`. Other developers can use `./gradlew assemblePreview` to test on a separate emulator. A new debug certificate cannot update the installed preview.
+
+Use Python 3.9+, JDK 17, Android SDK 36 with Build Tools 36.0.0, and the GitHub CLI on macOS or Linux. Set `ANDROID_HOME` to the SDK directory. The packager runs Gradle with an empty Web client ID and uses no permanent release credentials.
+
+```sh
+python3 scripts/package_preview.py --local-only   # Local rehearsal, no GitHub check
+python3 scripts/package_preview.py                # Release assets, no upload
+```
+
+- `--local-only` permits uncommitted edits and writes to `output/local-only/`. Keep those builds private. The recorded commit identifies the base revision when `sourceDirty` is true.
+- The default command requires a clean checkout, the exact commit on GitHub and a successful latest `checks.yml` run for that commit. It writes to `output/releases/v0.4.0-rc.4-preview/` for version code 8. The version and code come from the app's Gradle configuration.
+- Both commands run the JVM tests, debug and preview lint, and the minified preview build. They verify the APK identity, signer, source revision, Android share actions, R8 mapping, 16 KB alignment and asset hashes. Hardware and live Google checks require separate evidence.
+
+Review [preview notes](releases/preview.md) and the seven files before publishing a separate `-preview` **prerelease** for the commit in `build-info.json`. Attach only the APK, `release-certificate.pem`, `build-info.json`, `R8-mapping.txt`, `USER-GUIDE.md`, `PHONE-TEST-CHECKLIST.md` and `SHA256SUMS.txt`. Download the public APK again and verify its SHA-256 against the staged file. The permanent release scripts below apply only to the two permanent-key packages.
 
 ## Packages
 
 | Build | Package | Purpose |
 |---|---|---|
-| Preview | `com.abhranil.stashd.preview` | Android picker transfers with the debug certificate. |
+| Preview | `com.abhranil.stashd.preview` | Android picker and share transfers with the preview debug certificate. |
 | Release | `com.abhranil.stashd` | Real Google Drive. Build fails if the Web OAuth client ID or signing configuration is missing. |
 | Demo release | `com.abhranil.stashd.demo` | Sample Drive data and real local file writes. Labelled **Stashd Demo**; can coexist with the real app. |
 

@@ -1,6 +1,6 @@
 # Public launch: owner actions and acceptance gates
 
-Candidate: 0.4.0-rc.3. Keep it a prerelease until the gates below have evidence. A build or sample-data transfer does not establish live Google acceptance.
+Candidate: 0.4.0-rc.4-preview. Keep it a prerelease until the gates below have evidence. A build or sample-data transfer does not establish live Google acceptance.
 
 ## What the owner must do
 

@@ -114,6 +114,10 @@ fun HelpScreen(onBack: () -> Unit, vm: HelpViewModel = hiltViewModel()) {
             Text("Keep what matters, within reach.", style = MaterialTheme.typography.headlineMedium)
             Text("Choose Files or Folder, then pick a separate destination and tap Start download. Open the Android picker’s menu to find connected storage apps. A provider may offer files only.")
             val pickerOnly = com.abhranil.stashd.BuildConfig.BUILD_TYPE == "preview" && com.abhranil.stashd.data.drive.DriveMode.useFake
+            if (pickerOnly) {
+                Text("In another app, share a file or send a copy to Stashd Preview. Check the selection and destination, then start. Keep Stashd open. Shared access can expire and the sender may need to share again.")
+                Text("Open a Drive link sends a supported link to Drive or your browser when you confirm. To copy the files, select them in Files or share the files back to Stashd.")
+            }
             if (!pickerOnly) {
                 GuideCard(page)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -130,7 +134,7 @@ fun HelpScreen(onBack: () -> Unit, vm: HelpViewModel = hiltViewModel()) {
             Text("Notifications: optional progress and Pause/Cancel controls. If declined, return to Downloads for controls. You can change this in Android Settings → Apps → Stashd → Notifications.")
             Text("Background work: Android manages transfers and network constraints. An unmetered-only download waits for a suitable connection. Reopen Stashd after a system stop and use Resume when offered.")
             if (pickerOnly) {
-                Text("File names, source locations and history stay on this phone. The preview uses Android file providers. Stashd has no upload or analytics server. Clearing app data removes the queue and history. Your saved copies stay in the destination.")
+                Text("History and picker locations are stored on this phone. Shared file addresses are held in memory. Notifications can show file names. A cloud destination may sync your files. Stashd has no upload or analytics server. Clearing app data removes the queue and history. Your saved copies stay in the destination.")
             } else {
                 Text("On this phone: account email, recent folder metadata, saved selections and download history are stored locally. Drive tokens remain in memory; Google Play services manages its authorization grant. Stashd has no developer-run upload or analytics server.")
                 Text("Signing out clears account access and cached folder listings; downloads and history remain. Uninstalling or clearing app data removes history and queue. Android app backup is disabled; files in your chosen destination remain separate.")
@@ -146,6 +150,7 @@ fun HelpScreen(onBack: () -> Unit, vm: HelpViewModel = hiltViewModel()) {
             Text("Updates & support", style = MaterialTheme.typography.titleLarge)
             if (com.abhranil.stashd.BuildConfig.BUILD_TYPE == "preview") Text("The preview installs separately and uses a debug certificate. Its history and permissions are separate from Stashd.")
             Text("Install updates over the existing app using the same release signing key. Do not uninstall to update if you need to keep history. Include the app version and Android version when reporting a problem; do not post private folder links or account tokens.")
+            if (pickerOnly) TextButton(onClick = { openLink("https://abhranilp1998.github.io/stasHD/") }) { Text("Preview guide and privacy") }
             TextButton(onClick = { openLink("https://github.com/abhranilp1998/stasHD/releases") }) { Text("GitHub releases") }
             TextButton(onClick = { openLink("https://github.com/abhranilp1998/stasHD/issues") }) { Text("Report a problem") }
             OutlinedButton(onClick = { export.launch("stashd-diagnostics.json") }) { Text("Export diagnostic summary") }

@@ -99,6 +99,18 @@ class AccountSessionTest {
         assertNull(prefs.email.value)
     }
 
+    @Test fun signingOutDoesNotInterruptTemporaryShares() = runTest {
+        val id = db.downloadDao().createBatch(
+            DownloadBatchEntity(rootFolderId = com.abhranil.stashd.data.drive.SHARE_ROOT_ID, rootName = "Shared files",
+                destTreeUri = "d", keepStructure = false, wifiOnly = false, skipExisting = false,
+                state = BatchState.RUNNING, createdAt = 1),
+            emptyList(),
+        )
+        session().signOut()
+        assertEquals(BatchState.RUNNING, db.downloadDao().batchOnce(id)!!.state)
+        assertNull(prefs.email.value)
+    }
+
     @Test fun signOutWithNothingRunningJustSignsOut() = runTest {
         session().signOut()
         assertEquals(listOf("forget-token", "clear-credentials", "store:null"), events)

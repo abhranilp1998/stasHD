@@ -2,7 +2,9 @@
 
 Save selected Google Drive files and folders to your Android phone. Folder downloads are expanded recursively, overlapping selections are deduplicated, and partial downloads can resume.
 
-**0.4.0-rc.3** adds real file and folder transfers through the Android document picker. [Preview instructions](docs/releases/preview.md) · [Implementation plan and system design](docs/IMPLEMENTATION.md). Direct Google OAuth verification and physical-phone acceptance remain open. See [owner actions and launch gates](docs/PUBLIC-LAUNCH.md).
+**[Install Stashd Preview](https://abhranilp1998.github.io/stasHD/)** · Android 8+ · **0.4.0-rc.4**
+
+Use Android’s picker for files and folders or share up to 100 files from another app. Paste or share a Google Drive link to open it in Drive or your browser, then choose the files to copy. Direct folder browsing in Stashd requires the separately signed Drive build. [Preview instructions](docs/releases/preview.md) · [Implementation plan and system design](docs/IMPLEMENTATION.md). Direct Google OAuth verification and full physical-phone acceptance remain open. See [owner actions and launch gates](docs/PUBLIC-LAUNCH.md).
 
 ## Install
 
@@ -48,7 +50,7 @@ Kotlin / Jetpack Compose, Room v7, OkHttp, Hilt and WorkManager. minSdk 26, targ
 pwsh -File scripts/Build-Release.ps1 -Demo
 ```
 
-On macOS or Linux, use `./gradlew testDebugUnitTest lintDebug assemblePreview lintPreview` with the SDK available through `ANDROID_HOME`. The preview APK is under `app/build/outputs/apk/preview/`. Build without a Web client ID for the picker-only preview.
+On macOS or Linux, use `./gradlew testDebugUnitTest lintDebug assemblePreview lintPreview` with the SDK available through `ANDROID_HOME`. The preview APK is under `app/build/outputs/apk/preview/`. The preview excludes the Web client ID even on a configured machine. Run `python3 scripts/package_preview.py` on the original preview build machine to verify the release assets.
 
 Debug builds use sample data for the Drive browser unless configured for real Drive. Real releases fail the build when signing or the Web OAuth client ID is missing. Signing keys and passwords stay outside Git and are not sent to GitHub Actions.
 

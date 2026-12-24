@@ -11,8 +11,10 @@ import com.abhranil.stashd.data.db.PauseReason
 import com.abhranil.stashd.data.db.TaskState
 import com.abhranil.stashd.data.drive.DriveItem
 import com.abhranil.stashd.data.drive.DriveRepository
+import com.abhranil.stashd.data.drive.SHARE_ROOT_ID
 import com.abhranil.stashd.data.drive.ShortcutTarget
 import com.abhranil.stashd.download.storage.Destination
+import com.abhranil.stashd.download.storage.StorageError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -192,7 +194,10 @@ class BatchRunner(
                 } catch (e: Exception) {
                     listener.last?.let { dao.setBytes(task.id, it) }
                     task = dao.task(task.id) ?: break
-                    val msg = e.message
+                    // A sharing provider's exception may embed a private content URI.
+                    val msg = if (batch.rootFolderId == SHARE_ROOT_ID && e !is StorageError && e !is ChecksumMismatch)
+                        "Couldn’t read a shared file. Share it again from the original app."
+                    else e.message
                     when (val d = policy.classify(e)) {
                         is FailureDecision.Terminal -> {
                             dao.markFailed(task.id, d.reason, msg, clock()); break

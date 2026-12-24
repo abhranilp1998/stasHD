@@ -1,11 +1,16 @@
 package com.abhranil.stashd.data.drive
 
-/** These cannot be Drive IDs. Only the system document picker supplies content URIs. */
+/** These markers cannot be Drive IDs. Shares use temporary access, picker selections persist. */
 const val PICKER_ROOT_ID = "picker:documents"
+const val SHARE_ROOT_ID = "picker:share"
+internal const val SHARE_ID_PREFIX = "share:"
+
+fun String.isAndroidSource(): Boolean = this == PICKER_ROOT_ID || this == SHARE_ROOT_ID
 
 /** Route persisted file and folder IDs the same way after a restart, independent of sign-in state. */
 class SourceRepository(private val drive: DriveRepository, private val documents: DriveRepository) : DriveRepository {
-    private fun source(id: String) = if (id.startsWith("content://")) documents else drive
+    private fun source(id: String) =
+        if (id.startsWith("content://") || id.startsWith(SHARE_ID_PREFIX)) documents else drive
 
     override suspend fun resolve(link: DriveLink) = drive.resolve(link)
     override suspend fun listPage(folderId: String, resourceKey: String?, pageToken: String?) =

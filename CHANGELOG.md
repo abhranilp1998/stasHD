@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0-rc.4
+
+- Accept up to 100 files from the Android Share menu in Stashd Preview. Review the files and destination before starting. Shared file addresses stay in memory and must be shared again after access expires.
+- Open supported Drive links outside the preview on request. The preview omits Google credentials even on a machine configured for the main app.
+- Check the saved temporary file against the source before renaming. For sources without a supplied checksum, resume rereads the source prefix and appends the remaining bytes. A corrupt partial triggers a fresh copy.
+- Keep the preview package and signer, increase version code to 8, and verify the seven assets against the exact commit and passing Android checks.
+
 ## 0.4.0-rc.3
 
 - Add Stashd Preview, an independent Android package signed with a debug certificate. It copies selected files and directory trees through Android document providers, including offline local copies.
