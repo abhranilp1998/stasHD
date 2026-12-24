@@ -115,6 +115,24 @@ class BatchRunnerTest {
 
     private fun file(vararg path: String) = File(root, path.joinToString("/"))
 
+    @Test fun legacyPickerBatchCannotSyncOrResumeIntoItsOriginalFolder() = runTest {
+        val dest = "content://com.android.externalstorage.documents/tree/primary%3ADocuments"
+        val source = "$dest%2FAlbum"
+        val pick = PickedItem(drive.items["R"]!!.copy(id = source, name = "Album"), emptyList())
+        val request = NewBatch(PICKER_ROOT_ID, "Album", listOf(pick), dest, true, false, false)
+        try { controller.create(request); fail() } catch (_: IllegalArgumentException) {}
+        assertTrue(scheduled.isEmpty())
+        val id = controller.create(request.copy(destTreeUri = "$dest%2FCopies"))
+        controller.pause(id)
+        dao.replaceDestination(id, dest) // simulate a record saved by an older build
+        controller.resume(id)
+        assertEquals(RunResult.Finished(BatchState.FAILED), runner().run(id))
+        assertTrue(dao.batchOnce(id)!!.message.orEmpty().contains("separate destination"))
+        try { controller.syncToDevice(id); fail() } catch (_: IllegalArgumentException) {}
+        assertNull(dao.activeBatchId())
+        assertTrue(root.listFiles()!!.isEmpty())
+    }
+
     @Test fun pickerGrantsRemainReferencedUntilTheLastHistoryEntryIsRemoved() = runTest {
         val source = drive.items.getValue("a1").copy(id = "content://documents/1")
         val first = controller.create(NewBatch(PICKER_ROOT_ID, "Files", listOf(PickedItem(source, emptyList())),

@@ -15,6 +15,9 @@ import com.abhranil.stashd.data.drive.DriveRepository
 import com.abhranil.stashd.data.drive.SHARE_ROOT_ID
 import com.abhranil.stashd.data.drive.ShortcutTarget
 import com.abhranil.stashd.data.drive.isDeviceSync
+import com.abhranil.stashd.data.drive.isPickerSource
+import com.abhranil.stashd.data.drive.overlapsSavedSelection
+import com.abhranil.stashd.data.drive.OVERLAPPING_DESTINATION
 import com.abhranil.stashd.download.storage.Destination
 import com.abhranil.stashd.download.storage.StorageError
 import kotlinx.coroutines.CancellationException
@@ -75,6 +78,11 @@ class BatchRunner(
         val batch = dao.batchOnce(batchId) ?: return RunResult.NotRunnable
         if (!batch.state.isActive || batch.state == BatchState.PAUSED) return RunResult.NotRunnable
         try {
+            // A pre-update batch can already have a plan and resume without visiting the picker.
+            if (batch.rootFolderId.isPickerSource() &&
+                overlapsSavedSelection(dao.items(batchId).map { it.nodeId }, batch.destTreeUri)) {
+                return failBatch(batchId, OVERLAPPING_DESTINATION)
+            }
             // EXPANDING, or resumed before the plan was ever saved (pause/kill during expansion).
             if (batch.state == BatchState.EXPANDING || dao.tasks(batchId).isEmpty()) {
                 expand(batch, onProgress)?.let { return it }

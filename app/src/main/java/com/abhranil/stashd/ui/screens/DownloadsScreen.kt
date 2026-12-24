@@ -19,6 +19,7 @@ import com.abhranil.stashd.data.drive.isDeviceSync
 import com.abhranil.stashd.data.drive.SHARE_ROOT_ID
 import com.abhranil.stashd.data.drive.isAndroidSource
 import com.abhranil.stashd.data.drive.isInsideSource
+import com.abhranil.stashd.data.drive.OVERLAPPING_DESTINATION
 import com.abhranil.stashd.ui.components.rememberConsentLauncher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.combine
@@ -169,7 +170,7 @@ class DownloadsViewModel @Inject constructor(
         if (current.rootFolderId.isPickerSource()) {
             val destination = uri.toUri()
             require(dao.items(id).none { isInsideSource(it.nodeId.toUri(), destination) }) {
-                "Choose a destination outside the source folder."
+                OVERLAPPING_DESTINATION
             }
         }
         // Do not retain access for a stale picker result or a rejected source/destination pair.

@@ -36,6 +36,20 @@ class PickerGrantsTest {
         assertFalse(isInsideSource(root, DocumentsContract.buildTreeDocumentUri("other", "primary:Source")))
     }
 
+    @Test fun preventsCopiesResolvingBackIntoTheirOwnSource() {
+        val album = tree("Documents/Album")
+        assertTrue(isInsideSource(album, tree("Documents")))
+        assertTrue(isInsideSource(album, tree("documents/ALBUM/archive")))
+        assertTrue(isInsideSource(tree("Documents/Album/Album"), tree("Documents")))
+        assertTrue(isInsideSource(root, tree("")))
+        assertFalse(isInsideSource(album, tree("Documents/Copies")))
+        assertFalse(isInsideSource(tree("Documents/Music/Album"), tree("Documents")))
+        assertFalse(isInsideSource(album, DocumentsContract.buildTreeDocumentUri("com.android.externalstorage.documents", "secondary:Documents")))
+        val file = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Documents/Note.txt")
+        assertTrue(isInsideSource(file, tree("Documents")))
+        assertFalse(isInsideSource(file, tree("Documents/Copies")))
+    }
+
     @Test fun pickedUrisAreNeverListedThroughTheDriveClient() = runTest {
         val drive = ScriptedDrive()
         val picker = ScriptedDrive()

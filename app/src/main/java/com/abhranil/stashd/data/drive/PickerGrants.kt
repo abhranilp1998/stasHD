@@ -105,11 +105,30 @@ class PickerGrants @Inject constructor(
     }
 }
 
-/** Tree IDs are opaque except for the filesystem provider's volume:path convention. */
+internal const val OVERLAPPING_DESTINATION = "Choose a separate destination outside the source, such as a Copies folder beside it."
+
+/** Check both the chosen destination and the top-level folder Stashd will create in it.
+ * Only Android's filesystem provider documents the volume:path layout. Other IDs are opaque. */
 internal fun isInsideSource(source: Uri, destination: Uri): Boolean {
-    if (source.authority != destination.authority || !DocumentsContract.isTreeUri(source)) return false
-    val parent = DocumentsContract.getTreeDocumentId(source)
-    val child = DocumentsContract.getTreeDocumentId(destination)
-    return parent == child || (source.authority == "com.android.externalstorage.documents" &&
-        child.startsWith(if (parent.endsWith(':')) parent else "$parent/"))
+    if (source.authority != destination.authority || !DocumentsContract.isTreeUri(destination)) return false
+    val target = DocumentsContract.getTreeDocumentId(destination)
+    val tree = DocumentsContract.isTreeUri(source)
+    val external = source.authority == "com.android.externalstorage.documents"
+    if (!external) return tree && DocumentsContract.getTreeDocumentId(source) == target
+    val id = when {
+        tree -> DocumentsContract.getTreeDocumentId(source)
+        source.pathSegments.firstOrNull() == "document" -> source.pathSegments.getOrNull(1) ?: return false
+        else -> return false
+    }
+    fun childOf(parent: String) = if (parent.endsWith(':')) parent else "$parent/"
+    val leaf = id.substringAfter(':').substringAfterLast('/')
+    val output = childOf(target) + com.abhranil.stashd.data.storage.NameSanitizer.sanitize(leaf)
+    if (id.equals(output, ignoreCase = true)) return true
+    return tree && (id.equals(target, ignoreCase = true) ||
+        target.startsWith(childOf(id), ignoreCase = true) || id.startsWith(childOf(output), ignoreCase = true))
+}
+
+internal fun overlapsSavedSelection(ids: List<String>, destination: String): Boolean {
+    val target = destination.toUri()
+    return ids.any { isInsideSource(it.toUri(), target) }
 }

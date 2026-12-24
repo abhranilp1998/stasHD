@@ -124,8 +124,8 @@ class PickerViewModel @Inject constructor(
     fun start(unmetered: Boolean, skipExisting: Boolean, onStarted: (Long) -> Unit) {
         val dest = settings.value.lastDestTreeUri ?: return
         if (busy || selection.isEmpty()) return
-        if (selection.any { it.isFolder && isInsideSource(it.id.toUri(), dest.toUri()) }) {
-            error = "Choose a destination outside the source folder."
+        if (selection.any { isInsideSource(it.id.toUri(), dest.toUri()) }) {
+            error = OVERLAPPING_DESTINATION
             return
         }
         busy = true
@@ -183,8 +183,8 @@ fun PickerScreen(
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), vm::select)
     val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let { uri -> vm.select(listOf(uri)) } }
     val destination = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null && selected.any { it.isFolder && isInsideSource(it.id.toUri(), uri) }) {
-            vm.error = "Choose a destination outside the source folder."
+        if (uri != null && selected.any { isInsideSource(it.id.toUri(), uri) }) {
+            vm.error = OVERLAPPING_DESTINATION
         } else if (uri != null) {
             try {
                 context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)

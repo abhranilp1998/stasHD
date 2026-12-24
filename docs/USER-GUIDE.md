@@ -11,7 +11,7 @@ Save files and folders to your phone, then check for updates whenever you choose
 ## Save a copy
 
 1. Tap **Files** for one or more files. Open the picker menu to find connected providers such as Google Drive. Tap **Folder** for a folder with its subfolders where supported.
-2. Tap **Choose destination**. Pick a writable folder outside the source. Try **Documents/Stashd** if Android disables a storage root. For a local copy, choose device storage. A cloud destination can send copies to its own service.
+2. Tap **Choose destination**. Choose a separate writable folder beside the source. Avoid its parent, which can put copies back inside the source. Try **Documents/Stashd** if Android disables a storage root. For a local copy, choose device storage. A cloud destination can send copies to its own service.
 3. Tap **Start download**. Check **Downloads** for progress and controls. Open **History** to view saved files, skips and failures.
 
 **Unmetered networks only** waits for a suitable network. Leave it off for offline local copies. **Skip matching names and sizes** can miss edits that keep the original file size.

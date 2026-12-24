@@ -10,6 +10,9 @@ import com.abhranil.stashd.data.drive.SHARE_ID_PREFIX
 import com.abhranil.stashd.data.drive.SHARE_ROOT_ID
 import com.abhranil.stashd.data.drive.SYNC_PREFIX
 import com.abhranil.stashd.data.drive.isDeviceSync
+import com.abhranil.stashd.data.drive.isPickerSource
+import com.abhranil.stashd.data.drive.overlapsSavedSelection
+import com.abhranil.stashd.data.drive.OVERLAPPING_DESTINATION
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
@@ -86,6 +89,9 @@ class DownloadController(
     suspend fun create(req: NewBatch): Long {
         transitions.withLock {
             require(req.picks.isNotEmpty()) { "Nothing selected" }
+            if (req.rootFolderId.isPickerSource()) {
+                require(!overlapsSavedSelection(req.picks.map { it.item.id }, req.destTreeUri)) { OVERLAPPING_DESTINATION }
+            }
             if (req.rootFolderId == SHARE_ROOT_ID) {
                 require(req.picks.all { it.item.id.startsWith(SHARE_ID_PREFIX) && !it.item.isFolder && !it.item.isShortcut }) {
                     "Shared files must use temporary source IDs."
@@ -188,6 +194,9 @@ class DownloadController(
             if (b.state.isActive || b.rootFolderId == SHARE_ROOT_ID) return null
             val items = dao.items(batchId)
             if (items.isEmpty() || items.any { it.nodeId.startsWith(SHARE_ID_PREFIX) }) return null
+            if (b.rootFolderId.isPickerSource()) {
+                require(!overlapsSavedSelection(items.map { it.nodeId }, b.destTreeUri)) { OVERLAPPING_DESTINATION }
+            }
             val root = if (sync && !b.rootFolderId.isDeviceSync()) SYNC_PREFIX + b.rootFolderId else b.rootFolderId
             val id = dao.createBatch(
                 b.copy(id = 0, rootFolderId = root, state = BatchState.EXPANDING, pauseReason = null, message = null, skipExisting = true,
