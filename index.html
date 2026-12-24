@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0a0e13">
+  <meta name="referrer" content="no-referrer">
+  <title>Stashd Preview — Save files offline on Android</title>
+  <meta name="description" content="Save files and folders with Android’s file picker, share files from another app, or try optional Google Drive access. Run a one-way sync to your device when you choose.">
+  <link rel="icon" type="image/svg+xml" href="stashd.svg">
+  <link rel="preload" href="fonts/outfit.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="wrap">
+    <a class="brand" href="./"><img src="stashd.svg" width="38" height="38" alt="">Stashd</a>
+    <nav aria-label="Main">
+      <a href="#install">Install</a>
+      <a href="#guide">Guide</a>
+      <a href="privacy.html">Privacy</a>
+      <a class="github" href="https://github.com/abhranilp1998/stasHD">GitHub
+        <svg width="16" height="16" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></svg>
+      </a>
+    </nav>
+  </header>
+  <main id="main">
+    <div class="hero">
+      <div class="wrap split">
+        <div class="intro">
+          <p class="eyebrow">
+            <svg width="17" height="21" viewBox="0 0 18 22" aria-hidden="true">
+              <rect x="2.5" y="1" width="13" height="20" rx="3"/><path d="M7.5 17.5h3"/>
+            </svg>
+            Android preview
+          </p>
+          <h1>Your files,<br><span>ready offline.</span></h1>
+          <p class="lead">Save files and folders with Android’s file picker. Sync new and changed files to your phone when you choose. Google Drive sign-in is optional.</p>
+          <div class="actions">
+            <a class="download" href="https://github.com/abhranilp1998/stasHD/releases/download/v0.4.0-rc.4-preview/Stashd-v0.4.0-rc.4-preview.apk">
+              <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
+              Download APK
+            </a>
+            <a class="install-link" href="#install">How to install
+              <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v17m-7-7 7 7 7-7"/></svg>
+            </a>
+          </div>
+          <p class="version">Android 8+ <span>·</span> <a href="https://github.com/abhranilp1998/stasHD/releases/tag/v0.4.0-rc.4-preview">v0.4.0-rc.4</a> <span>·</span> Debug-signed preview</p>
+        </div>
+        <div class="visual">
+          <div class="device">
+            <img src="preview.png" width="1080" height="2400" fetchpriority="high"
+                 alt="Stashd on Android with controls to select source files or a folder and choose a destination.">
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <section id="install" class="strip" aria-labelledby="install-title">
+      <div class="wrap split">
+        <div>
+          <p class="eyebrow">Getting started</p>
+          <h2 id="install-title">Install Stashd Preview</h2>
+          <p>This test build uses a debug certificate. It installs alongside the main Stashd app and keeps its own history.</p>
+          <div class="scan">
+            <img src="scan.svg" width="111" height="111" alt="">
+            <p><strong>On a computer?</strong><br>Scan to open this page on your phone.</p>
+          </div>
+        </div>
+        <ol>
+          <li>
+            <h3>Get the APK</h3>
+            <p>On your Android phone, tap <strong>Download APK</strong> above or choose the APK under Assets on the <a href="https://github.com/abhranilp1998/stasHD/releases/tag/v0.4.0-rc.4-preview">GitHub release page</a>.</p>
+          </li>
+          <li>
+            <h3>Open the download</h3>
+            <p>If Android asks, allow installs from the browser or file manager you used. You can turn this permission off again after installation.</p>
+          </li>
+          <li>
+            <h3>Tap Install or Update</h3>
+            <p>Open <strong>Stashd Preview</strong>. If Android reports a signature conflict, keep your existing app installed to preserve its queue and history.</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section id="guide" class="wrap split" aria-labelledby="guide-title">
+      <div>
+        <p class="eyebrow">Quick guide</p>
+        <h2 id="guide-title">Save your first copy</h2>
+        <p>Tap <strong>Files</strong> or <strong>Folder</strong> and select what to save. Tap <strong>Choose destination</strong>, pick a separate folder on your phone such as <strong>Documents/Stashd</strong>, then tap <strong>Start download</strong>.</p>
+        <p>Follow progress in <strong>Downloads</strong>. Open <strong>History</strong> to check what was saved or skipped.</p>
+        <p>For local copies, choose device storage. A cloud destination may sync copies to its own service.</p>
+      </div>
+      <div class="questions">
+        <details open>
+          <summary>How do I sync to my phone?</summary>
+          <p>In <strong>History</strong>, find a finished picker or Drive download. Tap <strong>Sync to device</strong>, then <strong>Sync now</strong>. Stashd checks the original selection again, adds new files and saves changed versions as numbered copies. Rechecking files can use network data.</p>
+          <p>Sync runs once per tap. It keeps existing copies, never propagates deletions and makes no uploads through the Drive API. Temporary shares can’t be synced.</p>
+        </details>
+        <details>
+          <summary>Can I connect Google Drive?</summary>
+          <p>Eligible testers can try <strong>Google Drive</strong> → <strong>Continue with Google</strong>. Choose an account and review the separate request for read-only access across Drive. If authorized, tap <strong>Browse My Drive</strong> on Home or open a folder link. Choose what to copy or sync.</p>
+          <p>We haven’t verified the preview’s Android OAuth client registration or account eligibility. Sign-in may fail. You can still use <strong>Files</strong> or <strong>Folder</strong> without signing in to Stashd. The <a href="https://github.com/abhranilp1998/stasHD/releases/tag/v0.4.0-rc.2">signed Stashd rc.2</a> is a separate test build.</p>
+        </details>
+        <details>
+          <summary>How do I use a Drive link?</summary>
+          <p>Paste or share a drive.google.com link. Choose <strong>Open in Drive or browser</strong> to open it externally, then share copies back or use <strong>Files</strong>. For a folder, you can also try browsing inside Stashd with Google authorization. A link alone starts no download.</p>
+        </details>
+        <details>
+          <summary>Can I share files from another app?</summary>
+          <p>Choose up to 100 files, tap <strong>Share</strong> or <strong>Send a copy</strong> if offered, then select <strong>Stashd Preview</strong>. Review the files and destination before starting.</p>
+          <p>Access to shared files can expire. Keep Stashd open until the transfer finishes. If access is lost, share the files again or choose them with <strong>Files</strong>.</p>
+        </details>
+        <details>
+          <summary>Why can’t I select a folder?</summary>
+          <p>Some storage apps only offer individual files. Open the Android picker’s menu to switch locations. If Android disables a storage root or the Downloads folder, create and select a subfolder.</p>
+          <p>Supported folders include their subfolders. Empty folders are skipped. To save a Google Doc, Sheet or Slide, first export it in a file format like PDF.</p>
+        </details>
+        <details>
+          <summary>What happens if I pause or cancel?</summary>
+          <p>Pause keeps partial files. Some providers need to restart an interrupted file. Cancel keeps completed copies and tries to remove unfinished files. If cleanup fails, restore access to the original folder and retry cleanup from Help.</p>
+        </details>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <a class="brand" href="./"><img src="stashd.svg" width="30" height="30" alt="">Stashd</a>
+    <nav aria-label="Footer">
+      <a href="privacy.html">Privacy</a>
+      <a href="https://github.com/abhranilp1998/stasHD/releases">Releases</a>
+      <a href="https://github.com/abhranilp1998/stasHD/issues">GitHub Issues</a>
+    </nav>
+  </footer>
+</body>
+</html>
