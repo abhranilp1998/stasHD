@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -79,6 +80,7 @@ import javax.inject.Inject
 class HistoryViewModel @Inject constructor(
     private val dao: DownloadDao,
     private val controller: DownloadController,
+    private val pickerGrants: com.abhranil.stashd.data.drive.PickerGrants,
 ) : ViewModel() {
     val batches: StateFlow<List<BatchSummary>?> = dao.historySummaries().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
@@ -103,7 +105,7 @@ class HistoryViewModel @Inject constructor(
     }
     fun downloadAgain(batchId: Long, onStarted: (Long) -> Unit) = act(onStarted) { controller.restart(batchId) }
     fun forget(batchId: Long) = viewModelScope.launch {
-        try { controller.forget(batchId) } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        try { controller.forget(batchId); pickerGrants.prune() } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) { _message.value = e.message ?: "Could not remove this record." }
     }
 }
@@ -176,7 +178,12 @@ private fun BatchCard(s: BatchSummary, vm: HistoryViewModel, onOpenDownloads: (L
         Text(summaryLine(s), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         b.message?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error) }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        // The completed files stay available even after a newer download becomes active.
+        // Let actions wrap on narrow screens and at large font scales.
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (!b.state.isActive && s.doneFiles > 0) {
+                OutlinedButton(onClick = { onOpenDownloads(b.id) }) { Text("View saved files") }
+            }
             when (b.state) {
                 BatchState.COMPLETED_WITH_ERRORS -> if (s.failedFiles > 0) Button(
                     onClick = { vm.retryFailed(b.id, onOpenDownloads) },
@@ -187,7 +194,6 @@ private fun BatchCard(s: BatchSummary, vm: HistoryViewModel, onOpenDownloads: (L
                 }
                 else -> if (b.state.isActive) OutlinedButton(onClick = { onOpenDownloads(b.id) }) { Text("Open Downloads") }
             }
-            Spacer(Modifier.weight(1f))
             if (!b.state.isActive) TextButton(onClick = { confirmRemoval = true }) { Text("Remove") }
         }
 
@@ -243,7 +249,8 @@ internal fun stateLabel(s: BatchState) = when (s) {
 }
 
 internal fun summaryLine(s: BatchSummary): String = buildList {
-    val total = if (s.batch.totalFiles > 0) s.batch.totalFiles else s.taskCount
+    // An existing file can be skipped after expansion. Match the live Downloads denominator.
+    val total = if (s.taskCount > 0) s.taskCount - s.skippedTasks else s.batch.totalFiles
     add("${s.doneFiles} of $total files")
     add(formatBytes(s.doneBytes))
     if (s.failedFiles > 0) add("${s.failedFiles} failed")
@@ -254,7 +261,17 @@ internal fun summaryLine(s: BatchSummary): String = buildList {
 internal fun isRetryable(r: FailureReason?) = r != FailureReason.GOOGLE_DOC && r != FailureReason.CANNOT_DOWNLOAD && r != FailureReason.EXISTS
 
 internal fun reasonText(t: FileTaskEntity): String {
-    val why = when (t.errorReason) {
+    val fromPicker = t.fileId.startsWith("content://")
+    val why = if (fromPicker) when (t.errorReason) {
+        FailureReason.FORBIDDEN, FailureReason.NOT_FOUND, FailureReason.AUTH ->
+            "Source access lost. Choose the file or folder again with the Android file picker."
+        FailureReason.CANNOT_DOWNLOAD, FailureReason.GOOGLE_DOC ->
+            "The provider cannot supply this file directly. Export a copy in the source app first."
+        FailureReason.CHECKSUM -> "File verification failed. Retry copies the file again."
+        FailureReason.RETRIES_EXHAUSTED -> "The file provider kept failing. Check the source app and try again."
+        FailureReason.EXISTS -> "Already on the phone (skipped)"
+        FailureReason.OTHER, null -> "Could not copy this file. Check that the source app can open it."
+    } else when (t.errorReason) {
         FailureReason.NOT_FOUND -> "Not found, or this account can't open it any more"
         FailureReason.CANNOT_DOWNLOAD -> "The owner turned off downloads (or Drive flagged the file)"
         FailureReason.GOOGLE_DOC -> "Google Docs/Sheets/Slides need export (not supported yet)"
@@ -265,9 +282,11 @@ internal fun reasonText(t: FileTaskEntity): String {
         FailureReason.EXISTS -> "Already on the phone (skipped)"
         FailureReason.OTHER, null -> "Something went wrong"
     }
-    val progress = if (t.errorReason != FailureReason.CHECKSUM && t.state == TaskState.FAILED && t.bytesDone > 0 && (t.size ?: 0) > 0)
-        " \u00b7 ${formatBytes(t.bytesDone)} of ${formatBytes(t.size!!)} kept; retry resumes" else ""
-    return why + progress
+    val size = t.size ?: return why
+    if (t.errorReason == FailureReason.CHECKSUM || t.state != TaskState.FAILED ||
+        t.tempName == null || t.bytesDone <= 0 || size <= 0) return why
+    val retry = if (fromPicker) "Retry may restart the file if the provider cannot resume." else "Retry resumes."
+    return "$why · ${formatBytes(t.bytesDone)} of ${formatBytes(size)} kept. $retry"
 }
 
 private val timeFmt = DateTimeFormatter.ofPattern("HH:mm")

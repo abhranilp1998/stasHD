@@ -24,8 +24,8 @@ data class AuthGrant(
 
 /** Thin seam over Play services AuthorizationClient. */
 interface AuthorizationBackend {
-    /** Silent authorization for [scope], bound to [accountEmail] when known. */
-    suspend fun authorize(scope: String, accountEmail: String?): AuthGrant
+    /** Silent authorization for [scope] always targets the signed-in account. */
+    suspend fun authorize(scope: String, accountEmail: String): AuthGrant
     /** Parses the consent screen's result intent. Throws ApiException on error/denial. */
     fun grantFromIntent(data: Intent?): AuthGrant
     suspend fun clearToken(token: String)
@@ -36,21 +36,17 @@ interface SelectedAccount {
     suspend fun email(): String?
 }
 
-/**
- * TODO(cloud-setup): live path, untested until the Cloud project exists: Drive API enabled, consent screen in
- *   Testing with scope drive.readonly and you as a test user, Android OAuth client (package + SHA-1).
- *   Not used in demo mode (GoogleTokenProvider.authorize short-circuits).
- */
+/** Only used in real Drive mode. The Android OAuth client must match this package and signer. */
 @Singleton
 class PlayAuthorizationBackend @Inject constructor(
     @param:ApplicationContext private val context: Context,
 ) : AuthorizationBackend {
     private val client get() = Identity.getAuthorizationClient(context)
 
-    override suspend fun authorize(scope: String, accountEmail: String?): AuthGrant {
+    override suspend fun authorize(scope: String, accountEmail: String): AuthGrant {
         val request = AuthorizationRequest.builder()
             .setRequestedScopes(listOf(Scope(scope)))
-            .apply { accountEmail?.let { setAccount(Account(it, "com.google")) } }
+            .setAccount(Account(accountEmail, "com.google"))
             .build()
         return client.authorize(request).await().toGrant()
     }

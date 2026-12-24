@@ -1,13 +1,13 @@
 # Stashd priorities
 
-Current candidate: **0.4.0-rc.2**. The immediate goal is dependable selected-file and folder downloads on the owner's phone, installed from GitHub Releases. [DEPLOY.md](DEPLOY.md) records completed checks and remaining acceptance work.
+Current candidate: **0.4.0-rc.3**. The immediate goal is dependable selected-file and folder downloads on the owner's phone, installed from GitHub Releases. [DEPLOY.md](DEPLOY.md) records completed checks and remaining acceptance work.
 
 ## Implemented
 
 - Google account sign-in and separate read-only Drive authorization; paginated browsing, resource keys and shortcuts.
 - Persistent selections, recursive expansion, folder structure, duplicate-file handling and distinct destination names.
 - Resumable transfers, actual partial-file checksum verification, bounded retries, storage failures and cancellation of stalled network reads.
-- Room migrations from download-capable schema v4 through v6, plus recovery when the app dies between file rename and database completion.
+- Room migrations from download-capable schema v4 through v7, plus recovery when the app dies between file rename and database completion.
 - One active batch, Pause/Resume/Cancel, destination repair, History and retries that open the selected batch.
 - Android 14+ user-initiated jobs and WorkManager fallback on Android 8–13.
 - Permanent local signing key, distinct signed demo package, release checks and GitHub publishing scripts.

@@ -2,10 +2,15 @@
 
 Stashd is distributed as an APK through [GitHub Releases](https://github.com/abhranilp1998/stasHD/releases). Keep the same signing key for every update. Signing a replacement with another key prevents an in-place update; increasing versionCode and keeping the key allows Android to preserve app data. [Android signing documentation](https://developer.android.com/studio/publish/app-signing).
 
-## Two separate packages
+## Preview distribution
+
+For an Android picker preview use `./gradlew testDebugUnitTest lintDebug lintPreview assemblePreview` with no Web client ID configured. The APK is `app/build/outputs/apk/preview/app-preview.apk`. It is minified, non-debuggable and signed with the local debug certificate. Keep the same certificate for updates to this preview. Check package, signing certificate, alignment and asset hashes. Publish under a separate `-preview` prerelease tag with [preview notes](releases/preview.md) and identify the signer in build information. The permanent release scripts below are reserved for the two permanent-key packages.
+
+## Packages
 
 | Build | Package | Purpose |
 |---|---|---|
+| Preview | `com.abhranil.stashd.preview` | Android picker transfers with the debug certificate. |
 | Release | `com.abhranil.stashd` | Real Google Drive. Build fails if the Web OAuth client ID or signing configuration is missing. |
 | Demo release | `com.abhranil.stashd.demo` | Sample Drive data and real local file writes. Labelled **Stashd Demo**; can coexist with the real app. |
 

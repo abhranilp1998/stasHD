@@ -46,3 +46,15 @@ fun Throwable.isNoSpace(): Boolean =
         val m = t.message.orEmpty()
         m.contains("ENOSPC") || m.contains("No space left", ignoreCase = true) || m.contains("EDQUOT")
     }
+
+/** Scope this to destination operations. A socket IOException must still reach network retry handling. */
+internal inline fun <T> storageAccess(block: () -> T): T = try {
+    block()
+} catch (e: StorageError) {
+    throw e
+} catch (e: SecurityException) {
+    throw StorageError.AccessRevoked("permission revoked", e)
+} catch (e: IOException) {
+    if (e.isNoSpace()) throw StorageError.InsufficientSpace(0, null, e)
+    throw StorageError.AccessRevoked("the storage provider could not access the file", e)
+}

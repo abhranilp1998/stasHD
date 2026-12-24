@@ -1,13 +1,20 @@
-# Phone testing — Stashd 0.4.0-rc.2
+# Phone testing — Stashd 0.4.0-rc.3
 
-Test the **real Stashd APK**, version code **6**, on both phones. Mark each result **Pass / Fail / Blocked**; explain blocked steps. Nothing below is pre-marked as passed. [Handbook](USER-GUIDE.md) · [Release](https://github.com/abhranilp1998/stasHD/releases/tag/v0.4.0-rc.2).
+Test the **real Stashd APK**, version code **7**, on both phones. Mark each result **Pass / Fail / Blocked**; explain blocked steps. Nothing below is pre-marked as passed. [Handbook](USER-GUIDE.md) · [Release](https://github.com/abhranilp1998/stasHD/releases).
 
 | Device | Android / OS build | Installed Stashd version | Result |
 |---|---|---|---|
 | OnePlus daily driver | Android 16 / OxygenOS: ___ | ___ | Not run |
 | Second phone | Android 13 / build: ___ | ___ | Not run |
 
-## Prepare
+## Preview checks
+
+- [ ] Confirm **Stashd Preview** installs alongside the main app. Check both packages still open.
+- [ ] Select multiple files and a nested folder in separate runs. Compare a zero-byte file and a binary to the originals. Repeat locally without network access.
+- [ ] Try a Drive file through the Android picker where offered. Record the provider and whether it offers folder selection.
+- [ ] Retry after interruption, deny notifications, reopen History, repeat with skip enabled, and remove a finished record. Check saved copies remain.
+
+## Prepare for direct Drive testing
 
 - [ ] Use your personal/Stashd Google account, not CoralERP Mobility. While access is restricted, confirm this account is an allowed test user in the OAuth project.
 - [ ] Prepare a small personal Drive folder: a text file, a zero-byte file, a binary with known contents, two nested folders containing identically named files with different contents, one empty folder, and a Google Doc. Keep a source copy/checksums on the PC.

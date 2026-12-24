@@ -2,31 +2,34 @@
 
 Save selected Google Drive files and folders to your Android phone. Folder downloads are expanded recursively, overlapping selections are deduplicated, and partial downloads can resume.
 
-**Candidate source: 0.4.0-rc.2.** Public GitHub distribution is the goal. Public OAuth verification and acceptance on physical phones remain required; the APK and emulator alone do not prove production readiness. See [owner actions and launch gates](docs/PUBLIC-LAUNCH.md).
+**0.4.0-rc.3** adds real file and folder transfers through the Android document picker. [Preview instructions](docs/releases/preview.md) · [Implementation plan and system design](docs/IMPLEMENTATION.md). Direct Google OAuth verification and physical-phone acceptance remain open. See [owner actions and launch gates](docs/PUBLIC-LAUNCH.md).
 
 ## Install
 
 Use the APK attached to [GitHub Releases](https://github.com/abhranilp1998/stasHD/releases). Release candidates are marked as prereleases.
 
+- **Stashd Preview** (`com.abhranil.stashd.preview`) uses the Android file picker and a separate debug certificate. Choose **Files** or **Folder**, choose another location, then tap **Start download**. No sample data or Stashd sign-in is required. Available locations depend on installed providers.
 - **Stashd** (`com.abhranil.stashd`): real Google Drive; requires the configured OAuth project.
 - **Stashd Demo** (`com.abhranil.stashd.demo`): generated sample files, clearly labelled, with no Google sign-in. It can coexist with Stashd.
 
-APK releases use a permanent signing certificate. Updates keep the same key and increase versionCode. A debug APK normally uses a different key and cannot be replaced by a release APK in place. See [signing and release instructions](docs/RELEASING.md).
+Stashd and Stashd Demo use a permanent signing certificate. The preview cannot update either package. Updates keep the same key and increase versionCode. A debug APK normally uses a different key and cannot be replaced by a release APK in place. See [signing and release instructions](docs/RELEASING.md).
 
 [User handbook](docs/USER-GUIDE.md) · [Phone testing checklist](docs/PHONE-TEST-CHECKLIST.md)
 
-## Download workflow
+## Direct Google Drive workflow
 
 1. Sign in and grant read-only Drive access.
 2. Paste a Drive folder link and select files or folders.
 3. Choose a destination folder on the phone.
 4. Review the permission explanations and exclusions, then start the download. Pause keeps partial files; Cancel removes unfinished partials when storage permits, keeps completed files, and retains any cleanup failures for recovery in Help.
 
-The app supports nested paths, shortcuts, resource-key links, retry/backoff, size/MD5 verification, and History with per-file retry. Android 14+ uses user-initiated data-transfer jobs; older versions use WorkManager. When permission or consent is needed, Downloads provides the recovery action.
+The app supports nested paths, shortcuts, resource-key links, retry/backoff, size/MD5 verification, and History with per-file retry. Android 14+ normally uses user-initiated data-transfer jobs. Older versions and offline-capable picker transfers use WorkManager. When permission or consent is needed, Downloads provides the recovery action.
 
 One batch and one file run at a time. Google Docs/Sheets/Slides export is not implemented; skipped files and reasons appear in History. Remote files must be accessible to the selected Google account.
 
 ## Verification
+
+See [current release evidence](docs/DEPLOY.md). Earlier results follow.
 
 - The previous 0.3.1 candidate passed 177 JVM tests on Windows; Android lint reported zero issues.
 - The installed Android 13 emulator upgrade from database v4 to v6 kept a paused batch, all 12 tasks, saved picks and 90,112 partial bytes exactly.
@@ -45,7 +48,9 @@ Kotlin / Jetpack Compose, Room v7, OkHttp, Hilt and WorkManager. minSdk 26, targ
 pwsh -File scripts/Build-Release.ps1 -Demo
 ```
 
-Debug builds use sample data unless configured for real Drive. Real releases fail the build when signing or the Web OAuth client ID is missing. Signing keys and passwords stay outside Git and are not sent to GitHub Actions.
+On macOS or Linux, use `./gradlew testDebugUnitTest lintDebug assemblePreview lintPreview` with the SDK available through `ANDROID_HOME`. The preview APK is under `app/build/outputs/apk/preview/`. Build without a Web client ID for the picker-only preview.
+
+Debug builds use sample data for the Drive browser unless configured for real Drive. Real releases fail the build when signing or the Web OAuth client ID is missing. Signing keys and passwords stay outside Git and are not sent to GitHub Actions.
 
 - [Public launch and owner actions](docs/PUBLIC-LAUNCH.md)
 - [Privacy policy draft for owner review](docs/PRIVACY-DRAFT.md)

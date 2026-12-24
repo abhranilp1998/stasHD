@@ -8,10 +8,12 @@ import com.abhranil.stashd.data.db.BatchState
 import com.abhranil.stashd.data.db.DownloadBatchEntity
 import com.abhranil.stashd.data.db.FailureReason
 import com.abhranil.stashd.data.db.PauseReason
+import com.abhranil.stashd.data.db.PendingCleanupEntity
 import com.abhranil.stashd.data.db.StashdDatabase
 import com.abhranil.stashd.data.db.TaskState
 import com.abhranil.stashd.data.db.FileTaskEntity
 import com.abhranil.stashd.data.drive.DriveError
+import com.abhranil.stashd.data.drive.PICKER_ROOT_ID
 import com.abhranil.stashd.download.core.BatchProgress
 import com.abhranil.stashd.download.core.BatchRunner
 import com.abhranil.stashd.download.core.DestinationFactory
@@ -110,6 +112,21 @@ class BatchRunnerTest {
 
     private fun file(vararg path: String) = File(root, path.joinToString("/"))
 
+    @Test fun pickerGrantsRemainReferencedUntilTheLastHistoryEntryIsRemoved() = runTest {
+        val source = drive.items.getValue("a1").copy(id = "content://documents/1")
+        val first = controller.create(NewBatch(PICKER_ROOT_ID, "Files", listOf(PickedItem(source, emptyList())),
+            "dest", false, false, false))
+        controller.cancel(first)
+        val second = controller.restart(first)!!
+        controller.cancel(second)
+        controller.cancel(createWholeRoot())
+        assertEquals(listOf(source.id), dao.pickerSourceIds())
+        controller.forget(first)
+        assertEquals(listOf(source.id), dao.pickerSourceIds())
+        controller.forget(second)
+        assertTrue(dao.pickerSourceIds().isEmpty())
+    }
+
     @Test fun resumeWaitsUntilPauseHasStoppedAndUnscheduledTheOldRunner() = runTest {
         val events = mutableListOf<String>()
         val controlled = object : DownloadScheduler {
@@ -175,6 +192,62 @@ class BatchRunnerTest {
         assertEquals(0, controller.cleanupPending())
         controller.forget(id)
         assertNull(dao.batchOnce(id))
+    }
+
+    @Test fun cancelledPartialIsRecoverableEvenIfTheProcessStopsBeforeDeletion() = runTest {
+        val id = createWholeRoot(keep = false)
+        drive.cutAfter["a1"] = 12_345L
+        assertEquals(RunResult.RetryLater, runner(RetryPolicy(maxAttempts = 1)).run(id))
+        val task = dao.tasksWithPartials(id).single()
+        val partial = file(task.tempName!!)
+        assertTrue(partial.isFile)
+        // Simulate process death as soon as the database acknowledges Cancel.
+        assertEquals(1, dao.cancelActiveBatch(id, 2_000))
+        assertEquals(task.tempName, dao.pendingCleanup().single().tempName)
+        assertEquals(0, dao.claimNames(task.id, "late", "late.stashdpart"))
+        dao.setBytes(task.id, 500)
+        val cancelled = dao.task(task.id)!!
+        assertEquals(TaskState.CANCELLED, cancelled.state)
+        assertEquals(0L, cancelled.bytesDone)
+        assertNull(cancelled.tempName)
+        assertEquals(0, controller.cleanupPending())
+        assertFalse(partial.exists())
+    }
+
+    @Test fun replacedDestinationsAndHistoryRetryKeepAllAbandonedPaths() = runTest {
+        val id = createWholeRoot()
+        val template = FileTaskEntity(batchId = id, sourceKey = "R", fileId = "a1", resourceKey = null,
+            dirSegments = emptyList(), plannedName = "a", size = 1000, md5 = null, modifiedTime = 0,
+            bytesDone = 123, finalName = "a", tempName = "a.stashdpart")
+        dao.insertTasks(listOf(template, template.copy(fileId = "a2", plannedName = "b", finalName = "b",
+            tempName = "b.stashdpart", state = TaskState.FAILED)))
+        controller.pause(id, PauseReason.DESTINATION_REVOKED)
+        dao.replaceDestination(id, "second")
+        val failed = dao.tasks(id).single { it.state == TaskState.FAILED }
+        assertNull(failed.tempName)
+        assertEquals(0L, failed.bytesDone)
+        val queued = dao.runnableTasks(id).single()
+        dao.claimNames(queued.id, "a", "a.stashdpart")
+        dao.replaceDestination(id, "third")
+        dao.markDone(queued.id, "a", "third://a", 1000, 2_000)
+        dao.finishBatch(id, BatchState.COMPLETED_WITH_ERRORS, null, 2_000)
+        controller.retryFile(failed.id)
+        assertEquals(TaskState.QUEUED, dao.task(failed.id)!!.state)
+        assertEquals(setOf("dest/a.stashdpart", "dest/b.stashdpart", "second/a.stashdpart"),
+            dao.pendingCleanup().map { "${it.treeUri}/${it.tempName}" }.toSet())
+    }
+
+    @Test fun delayedCleanupCannotDeleteANewDownloadsPartial() = runTest {
+        val id = createWholeRoot(keep = false)
+        dao.saveCleanup(PendingCleanupEntity("99:99", "dest", emptyList(), "01 Welcome.flac.stashdpart"))
+        drive.cutAfter["a1"] = 12_345L
+        assertEquals(RunResult.RetryLater, runner(RetryPolicy(maxAttempts = 1)).run(id))
+        val task = dao.tasksWithPartials(id).single()
+        assertEquals("01 Welcome (2).flac.stashdpart", task.tempName)
+        assertEquals(0, controller.cleanupPending())
+        assertEquals(12_345L, file(task.tempName!!).length())
+        assertEquals(RunResult.Finished(BatchState.COMPLETED), runner().run(id))
+        assertArrayEquals(a1, file("01 Welcome (2).flac").readBytes())
     }
 
     @Test fun interruptedBatchBecomesResumableWithoutLosingItsPartial() = runTest {

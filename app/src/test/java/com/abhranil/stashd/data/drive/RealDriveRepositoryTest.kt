@@ -2,8 +2,15 @@ package com.abhranil.stashd.data.drive
 
 import com.abhranil.stashd.data.auth.NeedsConsentException
 import com.abhranil.stashd.testing.FakeTokenProvider
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import okhttp3.Call
+import okhttp3.EventListener
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -15,6 +22,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
+import java.util.concurrent.TimeUnit
 
 class RealDriveRepositoryTest {
     private val server = MockWebServer()
@@ -32,14 +40,48 @@ class RealDriveRepositoryTest {
 
     @After fun tearDown() = server.shutdown()
 
-    private fun repo(t: FakeTokenProvider) = RealDriveRepository(
-        OkHttpClient(), Json { ignoreUnknownKeys = true; explicitNulls = false }, t,
+    private fun repo(t: FakeTokenProvider, client: OkHttpClient = OkHttpClient()) = RealDriveRepository(
+        client, Json { ignoreUnknownKeys = true; explicitNulls = false }, t,
         DriveApiConfig(server.url("/drive/v3/")),
     )
 
     private fun json(body: String, code: Int = 200) = MockResponse().setResponseCode(code).setHeader("Content-Type", "application/json").setBody(body)
     private val RecordedRequest.rk get() = getHeader(ResourceKeys.HEADER)
     private fun RecordedRequest.q(name: String) = requestUrl!!.queryParameter(name)
+
+    @Test fun metadataAndErrorBodiesAreReadOffTheCallingThread() = runTest {
+        val caller = Thread.currentThread()
+        val readers = mutableListOf<Thread>()
+        val listener = object : EventListener() {
+            override fun responseBodyStart(call: Call) { readers += Thread.currentThread() }
+        }
+        val drive = repo(tokens, OkHttpClient.Builder().eventListener(listener).build())
+        server.enqueue(json("""{"id":"$folderId","name":"Music","mimeType":"application/vnd.google-apps.folder"}"""))
+        server.enqueue(json("""{"files":[]}"""))
+        server.enqueue(json("{}", 404))
+        drive.resolve(DriveLink(folderId, null, true))
+        drive.listPage(folderId, null)
+        try { drive.fileMetadata(childId, null); fail() } catch (_: DriveError.NotFound) {}
+        assertEquals(3, readers.size)
+        assertTrue(readers.none { it === caller })
+    }
+
+    @Test fun cancellingListingDuringBodyReadCancelsTheHttpCall() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        val listener = object : EventListener() {
+            override fun responseBodyStart(call: Call) { started.complete(Unit) }
+            override fun canceled(call: Call) { cancelled.complete(Unit) }
+        }
+        val drive = repo(tokens, OkHttpClient.Builder().eventListener(listener).build())
+        server.enqueue(json("""{"files":[]}""").throttleBody(1, 250, TimeUnit.MILLISECONDS))
+        val listing = launch { drive.listPage(folderId, null) }
+        withTimeout(5_000) {
+            started.await()
+            listing.cancelAndJoin()
+            cancelled.await()
+        }
+    }
 
     @Test fun paginatesUntilNoNextPageTokenAndSendsResourceKeyOnEveryPage() = runTest {
         server.enqueue(json("""{"nextPageToken":"PAGE2","files":[
@@ -129,6 +171,7 @@ class RealDriveRepositoryTest {
         repeat(2) { server.enqueue(json("{}", 401)) }
         try { repo.listChildren(folderId, null); fail() } catch (_: DriveError.Unauthorized) {}
         assertEquals(2, server.requestCount)
+        assertEquals(listOf("t1", "t2"), tokens.invalidated)
     }
 
     @Test fun errorsAreMapped() = runTest {

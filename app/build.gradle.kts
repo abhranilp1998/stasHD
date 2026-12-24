@@ -25,8 +25,8 @@ android {
         applicationId = "com.abhranil.stashd"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.4.0-rc.2"
+        versionCode = 7
+        versionName = "0.4.0-rc.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // TODO(cloud-setup): Web OAuth client ID. Empty placeholder = demo mode. Set stashd.webClientId in
         //   ~/.gradle/gradle.properties (never in the repo); it becomes BuildConfig.WEB_CLIENT_ID.
@@ -74,6 +74,15 @@ android {
             buildConfigField("String", "WEB_CLIENT_ID", "\"\"")
             buildConfigField("boolean", "FORCE_FAKE_DRIVE", "true")
             resValue("string", "app_name", "Stashd Demo")
+        }
+        // Independent, installable preview. Do not expose release data to a debug-signed app.
+        create("preview") {
+            initWith(getByName("release"))
+            matchingFallbacks += "release"
+            signingConfig = signingConfigs.getByName("debug")
+            applicationIdSuffix = ".preview"
+            versionNameSuffix = "-preview"
+            resValue("string", "app_name", "Stashd Preview")
         }
     }
     compileOptions {

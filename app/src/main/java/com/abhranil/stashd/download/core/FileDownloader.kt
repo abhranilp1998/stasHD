@@ -8,7 +8,7 @@ import com.abhranil.stashd.data.storage.NameSanitizer
 import com.abhranil.stashd.download.storage.DestDir
 import com.abhranil.stashd.download.storage.Destination
 import com.abhranil.stashd.download.storage.StorageError
-import com.abhranil.stashd.download.storage.isNoSpace
+import com.abhranil.stashd.download.storage.storageAccess
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -48,6 +48,8 @@ data class FileJob(
     val verifiedBytes: Long? = null,
     val verifiedMd5: String? = null,
     val refreshOnStart: Boolean = false,
+    /** A delayed cleanup may still target these names even if the corresponding files have disappeared. */
+    val reservedNames: Set<String> = emptySet(),
 )
 
 sealed interface FileOutcome {
@@ -98,7 +100,9 @@ class FileDownloader(
             if (job.skipExisting && (initialFresh ?: job.expected).size != null && existing[job.plannedName] == (initialFresh ?: job.expected).size) {
                 return@withContext FileOutcome.SkippedExisting(job.plannedName)
             }
-            finalName = NameSanitizer.dedupe(job.plannedName, existing.keys + existing.keys.mapNotNull { it.removeSuffix(TEMP_SUFFIX).takeIf { s -> s != it } })
+            val taken = existing.keys + job.reservedNames
+            val claimed = taken.filter { it.endsWith(TEMP_SUFFIX, ignoreCase = true) }.map { it.dropLast(TEMP_SUFFIX.length) }
+            finalName = NameSanitizer.dedupe(job.plannedName, taken + claimed)
             tempName = finalName + TEMP_SUFFIX
             listener.namesClaimed(finalName, tempName)
         }
@@ -133,40 +137,64 @@ class FileDownloader(
         listener.progress(offset)
 
         dest.availableBytes()?.let { free ->
-            val need = (expected.size ?: 0L) - offset
+            val need = (expected.size ?: offset) - offset
             if (free < need + spaceMarginBytes) throw StorageError.InsufficientSpace(need, free)
         }
 
-        var md5 = try { if (offset > 0) resumeDigest(dir, tempName, offset) else MessageDigest.getInstance("MD5") }
+        val md5 = try { if (offset > 0) resumeDigest(dir, tempName, offset) else MessageDigest.getInstance("MD5") }
         catch (e: ChecksumMismatch) { listener.progress(0); throw e }
         if (offset == 0L && job.md5State != null) listener.checkpoint(null)
 
+        suspend fun discardRange() {
+            dir.delete(tempName)
+            offset = 0
+            md5.reset()
+            listener.progress(0)
+            listener.checkpoint(null)
+        }
+
         var restarts = 0
+        var mediaSize: Long? = null
         while (true) {
             coroutineContext.ensureActive()
             val download: DriveDownload? = try {
                 drive.openDownload(job.fileId, job.resourceKey, offset)
             } catch (e: DriveError.RangeNotSatisfiable) {
-                if (expected.size != null && offset == expected.size) null // temp already complete
-                else { if (restarts++ > 0) throw e; dir.delete(tempName); offset = 0; md5.reset(); listener.checkpoint(null); continue }
+                if (expected.size == offset && (e.totalSize == null || e.totalSize == offset)) null
+                else { if (restarts++ > 0) throw e; discardRange(); continue }
             } catch (e: DriveError.RangeMismatch) {
                 if (restarts++ > 0) throw e
-                dir.delete(tempName); offset = 0; md5.reset(); listener.checkpoint(null); continue
+                discardRange()
+                continue
             }
             if (download != null) download.use { d ->
-                if (d.offset == 0L && offset > 0) { offset = 0; md5.reset(); listener.checkpoint(null) } // server ignored Range: start over
+                if (d.offset == 0L && offset > 0) discardRange() // server ignored Range: start over
+                mediaSize = d.totalSize
                 offset = stream(d, dir, tempName, offset, md5, listener)
             }
             break
         }
 
-        val writtenSize = dir.size(tempName)
-        if ((expected.size != null && offset != expected.size) || writtenSize != offset) {
+        val reportedSize = dir.size(tempName)
+        val actual = md5.digest().toHex()
+        // Picker sources may have no checksum and DocumentFile.length() reports 0 for an
+        // unknown length. Check the actual saved stream before exposing the final filename.
+        val writtenSize = if (expected.md5 == null || (reportedSize == 0L && offset > 0)) {
+            val saved = MessageDigest.getInstance("MD5")
+            val length = digestRange(dir, tempName, 0, Long.MAX_VALUE, saved)
+            val savedHash = saved.digest().toHex()
+            if (savedHash != actual) {
+                dir.delete(tempName)
+                listener.progress(0)
+                throw ChecksumMismatch(actual, savedHash)
+            }
+            length
+        } else reportedSize
+        if ((expected.size != null && offset != expected.size) || (mediaSize != null && offset != mediaSize) || writtenSize != offset) {
             dir.delete(tempName)
             listener.progress(0)
-            throw ChecksumMismatch("${expected.size ?: offset} bytes", "${writtenSize ?: 0} bytes on disk")
+            throw ChecksumMismatch("${expected.size ?: mediaSize ?: offset} bytes", "${writtenSize ?: 0} bytes on disk")
         }
-        val actual = md5.digest().toHex()
         val verified = expected.md5 != null
         if (verified && !actual.equals(expected.md5, ignoreCase = true)) {
             dir.delete(tempName)
@@ -175,7 +203,7 @@ class FileDownloader(
         }
 
         if (dir.size(finalName) != null) { // something appeared under our name meanwhile
-            finalName = NameSanitizer.dedupe(finalName, dir.list().keys)
+            finalName = NameSanitizer.dedupe(finalName, dir.list().keys + job.reservedNames)
         }
         listener.finalizationReady(finalName, tempName, offset, actual)
         coroutineContext.ensureActive()
@@ -203,24 +231,22 @@ class FileDownloader(
     private suspend fun copyStream(d: DriveDownload, dir: DestDir, temp: String, start: Long, md5: MessageDigest, listener: FileJobListener): Long {
         var offset = start
         val buf = ByteArray(BUFFER)
-        val out = try { dir.openWrite(temp, append = start > 0) } catch (e: IOException) { throw storageOr(e) }
-        out.use {
+        val out = storageAccess { dir.openWrite(temp, append = start > 0) }
+        // Some providers only report a failed write on close. Keep source reads outside storageAccess.
+        AutoCloseable { storageAccess { out.close() } }.use {
             while (true) {
                 coroutineContext.ensureActive()
                 val n = d.source.read(buf) // network IOExceptions propagate as retryable
                 if (n == -1) break
-                try { out.write(buf, 0, n) } catch (e: IOException) { throw storageOr(e) }
+                storageAccess { out.write(buf, 0, n) }
                 md5.update(buf, 0, n)
                 offset += n
                 listener.progress(offset)
             }
-            try { out.flush() } catch (e: IOException) { throw storageOr(e) }
+            storageAccess { out.flush() }
         }
         return offset
     }
-
-    private fun storageOr(e: IOException): IOException =
-        if (e !is StorageError && e.isNoSpace()) StorageError.InsufficientSpace(0, null, e) else e
 
     /**
      * Hash the bytes actually on disk. A saved hash midstate cannot detect a changed/corrupt prefix;
@@ -240,9 +266,9 @@ class FileDownloader(
     @Volatile var lastResumeHashedBytes: Long = 0
         private set
 
-    private suspend fun digestRange(dir: DestDir, temp: String, from: Long, length: Long, md5: MessageDigest): Long {
-        if (length <= 0) return 0
-        return dir.openRead(temp).use { input ->
+    private suspend fun digestRange(dir: DestDir, temp: String, from: Long, length: Long, md5: MessageDigest): Long = storageAccess {
+        if (length <= 0) return@storageAccess 0L
+        dir.openRead(temp).use { input ->
             var skip = from
             while (skip > 0) {
                 coroutineContext.ensureActive()

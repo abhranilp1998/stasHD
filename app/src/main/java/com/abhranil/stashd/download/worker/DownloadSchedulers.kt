@@ -18,6 +18,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.abhranil.stashd.data.db.DownloadBatchEntity
+import com.abhranil.stashd.data.drive.PICKER_ROOT_ID
 import com.abhranil.stashd.download.core.DownloadScheduler
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.concurrent.TimeUnit
@@ -28,8 +29,18 @@ import kotlinx.coroutines.withContext
 
 object SchedulerSelector {
     enum class Kind { UIDT, WORK_MANAGER }
-    /** User-initiated data transfer jobs exist from Android 14 (API 34). */
-    fun preferred(sdkInt: Int): Kind = if (sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) Kind.UIDT else Kind.WORK_MANAGER
+    // A local document can be copied offline. UIDT requires a network, so use unconstrained work for it.
+    fun requiredNetwork(batch: DownloadBatchEntity): NetworkType = when {
+        batch.wifiOnly -> NetworkType.UNMETERED
+        batch.rootFolderId == PICKER_ROOT_ID -> NetworkType.NOT_REQUIRED
+        else -> NetworkType.CONNECTED
+    }
+
+    fun preferred(sdkInt: Int, batch: DownloadBatchEntity? = null): Kind = when {
+        sdkInt < Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> Kind.WORK_MANAGER
+        batch != null && requiredNetwork(batch) == NetworkType.NOT_REQUIRED -> Kind.WORK_MANAGER
+        else -> Kind.UIDT
+    }
 }
 
 /**
@@ -43,7 +54,7 @@ class SelectingScheduler @Inject constructor(
     private val workManager: WorkManagerScheduler,
 ) : DownloadScheduler {
     override suspend fun schedule(batch: DownloadBatchEntity) {
-        if (SchedulerSelector.preferred(Build.VERSION.SDK_INT) == SchedulerSelector.Kind.UIDT &&
+        if (SchedulerSelector.preferred(Build.VERSION.SDK_INT, batch) == SchedulerSelector.Kind.UIDT &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
         ) {
             if (UidtScheduler(context).schedule(batch)) return
@@ -105,7 +116,7 @@ class WorkManagerScheduler @Inject constructor(private val workManager: WorkMana
             .setInputData(workDataOf(DownloadWorker.KEY_BATCH_ID to batch.id))
             .setConstraints(
                 Constraints.Builder()
-                    .setRequiredNetworkType(if (batch.wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+                    .setRequiredNetworkType(SchedulerSelector.requiredNetwork(batch))
                     .build(),
             )
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)

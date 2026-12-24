@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -74,6 +75,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -93,8 +95,9 @@ import com.abhranil.stashd.ui.theme.StashdThemeExt
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BrowserScreen(onBack: () -> Unit, onStarted: () -> Unit, vm: BrowserViewModel = hiltViewModel()) {
+fun BrowserScreen(onBack: () -> Unit, onOpenDownload: (Long) -> Unit, vm: BrowserViewModel = hiltViewModel()) {
     val state by vm.state.collectAsState()
+    val starting by vm.starting.collectAsState()
     var showSheet by rememberSaveable { mutableStateOf(false) }
     val launchConsent = rememberConsentLauncher(vm::onConsentResult)
 
@@ -110,44 +113,49 @@ fun BrowserScreen(onBack: () -> Unit, onStarted: () -> Unit, vm: BrowserViewMode
             AnimatedVisibility(state.selected.isNotEmpty()) { SelectionBar(state, onClear = vm::clearSelection, onDownload = { showSheet = true }) }
         },
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            val preferences by vm.settings.collectAsState()
-            if (preferences.guideStep < 6) GuideCard(step = if (state.selected.isEmpty()) 1 else 2, onSkip = vm::dismissGuide)
-            Breadcrumbs(state.stack, onCrumb = vm::goTo)
-            WholeFolderRow(state, onToggle = vm::toggleCurrentFolder)
-            when (val c = state.content) {
-                is FolderContent.Loading -> CenterState {
-                    CircularProgressIndicator()
-                    Spacer(Modifier.height(16.dp))
-                    Text(if (c.itemsSoFar > 0) "Loading\u2026 ${c.itemsSoFar} items so far" else "Loading folder\u2026", style = MaterialTheme.typography.bodyMedium)
-                    if (c.retryingIn > 0) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            "Drive is busy. Trying again in ${(c.retryingIn + 999) / 1000} s\u2026",
-                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+        val preferences by vm.settings.collectAsState()
+        // A fixed guide can consume the entire list viewport in landscape or with large text.
+        // Keep every browsing and recovery control in the same scroll container.
+        PullToRefreshBox(
+            isRefreshing = state.refreshing,
+            onRefresh = { if (state.content is FolderContent.Loaded) vm.refresh() },
+            modifier = Modifier.fillMaxSize().padding(padding),
+        ) {
+            androidx.compose.runtime.key(state.stack) {
+                val listModifier = if (state.content is FolderContent.Loaded) Modifier.testTag("folder-items") else Modifier
+                LazyColumn(listModifier.fillMaxSize()) {
+                    item { Breadcrumbs(state.stack, onCrumb = vm::goTo) }
+                    item { WholeFolderRow(state, onToggle = vm::toggleCurrentFolder) }
+                    if (preferences.guideStep < 6) item {
+                        GuideCard(step = if (state.selected.isEmpty()) 1 else 2, onSkip = vm::dismissGuide)
                     }
-                }
-                is FolderContent.Error -> CenterState {
-                    Icon(if (c.needsConsent) Icons.Rounded.Lock else Icons.Rounded.CloudOff, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(40.dp))
-                    Spacer(Modifier.height(12.dp))
-                    Text(c.message, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
-                    Spacer(Modifier.height(16.dp))
-                    if (c.needsConsent) Button(onClick = { c.consentIntent?.let(launchConsent) ?: vm.requestAccess(launchConsent) }) { Text("Grant Drive access") }
-                    else Button(onClick = vm::retry) { Text("Retry") }
-                }
-                is FolderContent.Loaded -> PullToRefreshBox(isRefreshing = state.refreshing, onRefresh = vm::refresh, modifier = Modifier.fillMaxSize()) {
-                    if (c.items.isEmpty()) LazyColumn(Modifier.fillMaxSize()) {
-                        // Scrollable so the pull gesture works on an empty folder too.
-                        item {
+                    when (val c = state.content) {
+                        is FolderContent.Loading -> item {
                             CenterState {
-                                Icon(Icons.Rounded.FolderOff, null, tint = StashdThemeExt.colors.muted, modifier = Modifier.size(40.dp))
-                                Spacer(Modifier.height(12.dp))
-                                Text("This folder is empty.", style = MaterialTheme.typography.bodyMedium)
-                                Text("Pull down to refresh.", style = MaterialTheme.typography.labelMedium, color = StashdThemeExt.colors.muted)
+                                CircularProgressIndicator()
+                                Spacer(Modifier.height(16.dp))
+                                Text(if (c.itemsSoFar > 0) "Loading… ${c.itemsSoFar} items so far" else "Loading folder…", style = MaterialTheme.typography.bodyMedium)
+                                if (c.retryingIn > 0) {
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        "Drive is busy. Trying again in ${(c.retryingIn + 999) / 1000} s…",
+                                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
-                    } else FolderList(c, state, vm)
+                        is FolderContent.Error -> item {
+                            CenterState {
+                                Icon(if (c.needsConsent) Icons.Rounded.Lock else Icons.Rounded.CloudOff, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(40.dp))
+                                Spacer(Modifier.height(12.dp))
+                                Text(c.message, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+                                Spacer(Modifier.height(16.dp))
+                                if (c.needsConsent) Button(onClick = { c.consentIntent?.let(launchConsent) ?: vm.requestAccess(launchConsent) }) { Text("Grant Drive access") }
+                                else Button(onClick = vm::retry) { Text("Retry") }
+                            }
+                        }
+                        is FolderContent.Loaded -> folderItems(c, state, vm)
+                    }
                 }
             }
         }
@@ -155,7 +163,7 @@ fun BrowserScreen(onBack: () -> Unit, onStarted: () -> Unit, vm: BrowserViewMode
 
     if (showSheet) {
         ModalBottomSheet(
-            onDismissRequest = { showSheet = false },
+            onDismissRequest = { if (!starting) { vm.clearStartError(); showSheet = false } },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             shape = StashdRadii.sheetTop,
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -165,7 +173,8 @@ fun BrowserScreen(onBack: () -> Unit, onStarted: () -> Unit, vm: BrowserViewMode
                 summary = selectionSummary(state),
                 count = state.selected.size,
                 onCancel = { showSheet = false },
-                onStart = { vm.startDownload(onStarted = { showSheet = false; onStarted() }) },
+                starting = starting,
+                onOpenDownload = { id -> vm.clearStartError(); showSheet = false; onOpenDownload(id) },
             )
         }
     }
@@ -239,70 +248,75 @@ internal fun CenterState(content: @Composable () -> Unit) {
     }
 }
 
-@Composable
-private fun FolderList(c: FolderContent.Loaded, state: BrowserUiState, vm: BrowserViewModel) {
+private fun LazyListScope.folderItems(c: FolderContent.Loaded, state: BrowserUiState, vm: BrowserViewModel) {
     val covered = state.coveringFolder != null
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 8.dp)) {
-        if (c.fromCache) item { PlaceholderNote("Offline: showing the last saved list for this folder.", Modifier.padding(8.dp)) }
-        c.incomplete?.let { inc ->
-            item(key = "incomplete") {
-                Row(
-                    Modifier.fillMaxWidth().padding(8.dp)
-                        .background(StashdThemeExt.colors.warningContainer, MaterialTheme.shapes.medium)
-                        .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        when (inc.reason) {
-                            Incomplete.Reason.PAGE_LIMIT -> "Listing incomplete: showing the first ${c.items.size} items. More remain."
-                            Incomplete.Reason.DRIVE_INCOMPLETE_SEARCH -> "Listing incomplete: Drive says some items may be missing."
-                        },
-                        style = MaterialTheme.typography.labelMedium, color = StashdThemeExt.colors.warning, modifier = Modifier.weight(1f),
-                    )
-                    if (inc.nextPageToken != null) TextButton(onClick = vm::continueListing) { Text("Continue") }
-                    else TextButton(onClick = vm::retry) { Text("Retry") }
-                }
-            }
+    if (c.items.isEmpty() && c.incomplete == null) item {
+        CenterState {
+            Icon(Icons.Rounded.FolderOff, null, tint = StashdThemeExt.colors.muted, modifier = Modifier.size(40.dp))
+            Spacer(Modifier.height(12.dp))
+            Text("This folder is empty.", style = MaterialTheme.typography.bodyMedium)
+            Text("Pull down to refresh.", style = MaterialTheme.typography.labelMedium, color = StashdThemeExt.colors.muted)
         }
-        items(c.items, key = DriveItem::id) { item ->
-            val on = covered || state.isChecked(item)
-            val rowColor by animateColorAsState(if (on) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f) else MaterialTheme.colorScheme.background, label = "Selection highlight")
+    }
+    if (c.fromCache) item { PlaceholderNote("Offline: showing the last saved list for this folder.", Modifier.padding(8.dp)) }
+    c.incomplete?.let { inc ->
+        item(key = "notice:incomplete") {
             Row(
-                Modifier.fillMaxWidth().padding(vertical = 2.dp)
-                    .background(rowColor, MaterialTheme.shapes.medium)
-                    .clickable { if (item.isFolder) vm.open(item) else vm.toggle(item) }
-                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                Modifier.fillMaxWidth().padding(8.dp)
+                    .background(StashdThemeExt.colors.warningContainer, MaterialTheme.shapes.medium)
+                    .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Checkbox(checked = on, enabled = !covered, onCheckedChange = { vm.toggle(item) }, modifier = Modifier.semantics { contentDescription = "Select ${item.name}" })
-                when {
-                    item.isFolder -> IconTile(Icons.Rounded.Folder, MaterialTheme.colorScheme.secondary, MaterialTheme.colorScheme.secondaryContainer, size = 40.dp)
-                    item.mimeType.startsWith("audio/") -> IconTile(Icons.Rounded.AudioFile, MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primaryContainer, size = 40.dp)
-                    item.name.endsWith(".rar") || item.name.endsWith(".zip") || item.name.endsWith(".7z") ->
-                        IconTile(Icons.Rounded.FolderZip, StashdThemeExt.colors.warning, StashdThemeExt.colors.warningContainer, size = 40.dp)
-                    else -> IconTile(Icons.AutoMirrored.Rounded.InsertDriveFile, MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.surfaceContainerHigh, size = 40.dp)
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(item.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        when {
-                            item.isShortcut && item.isFolder -> "Shortcut to folder"
-                            item.isShortcut -> "Shortcut"
-                            item.isFolder -> "Folder"
-                            item.isGoogleDoc -> "Google Docs file (export in a later version)"
-                            !item.canDownload -> "Owner disabled downloads"
-                            else -> formatBytes(item.size ?: 0L)
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (on) MaterialTheme.colorScheme.onSurface else StashdThemeExt.colors.muted,
-                    )
-                }
-                if (item.isFolder) Icon(Icons.Rounded.ChevronRight, "Open", tint = StashdThemeExt.colors.muted)
+                Text(
+                    when (inc.reason) {
+                        Incomplete.Reason.PAGE_LIMIT -> "Listing incomplete: showing the first ${c.items.size} items. More remain."
+                        Incomplete.Reason.DRIVE_INCOMPLETE_SEARCH -> "Listing incomplete: Drive says some items may be missing."
+                    },
+                    style = MaterialTheme.typography.labelMedium, color = StashdThemeExt.colors.warning, modifier = Modifier.weight(1f),
+                )
+                if (inc.nextPageToken != null) TextButton(onClick = vm::continueListing) { Text("Continue") }
+                else TextButton(onClick = vm::retry) { Text("Retry") }
             }
         }
-        item { Spacer(Modifier.height(16.dp)) }
     }
+    items(c.items, key = DriveItem::id) { item ->
+        val on = covered || state.isChecked(item)
+        val rowColor by animateColorAsState(if (on) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f) else MaterialTheme.colorScheme.background, label = "Selection highlight")
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp)
+                .background(rowColor, MaterialTheme.shapes.medium)
+                .clickable { if (item.isFolder) vm.open(item) else vm.toggle(item) }
+                .padding(horizontal = 6.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Checkbox(checked = on, enabled = !covered, onCheckedChange = { vm.toggle(item) }, modifier = Modifier.semantics { contentDescription = "Select ${item.name}" })
+            when {
+                item.isFolder -> IconTile(Icons.Rounded.Folder, MaterialTheme.colorScheme.secondary, MaterialTheme.colorScheme.secondaryContainer, size = 40.dp)
+                item.mimeType.startsWith("audio/") -> IconTile(Icons.Rounded.AudioFile, MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primaryContainer, size = 40.dp)
+                item.name.endsWith(".rar") || item.name.endsWith(".zip") || item.name.endsWith(".7z") ->
+                    IconTile(Icons.Rounded.FolderZip, StashdThemeExt.colors.warning, StashdThemeExt.colors.warningContainer, size = 40.dp)
+                else -> IconTile(Icons.AutoMirrored.Rounded.InsertDriveFile, MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.surfaceContainerHigh, size = 40.dp)
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(item.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    when {
+                        item.isShortcut && item.isFolder -> "Shortcut to folder"
+                        item.isShortcut -> "Shortcut"
+                        item.isFolder -> "Folder"
+                        item.isGoogleDoc -> "Google Docs file (export in a later version)"
+                        !item.canDownload -> "Owner disabled downloads"
+                        else -> formatBytes(item.size ?: 0L)
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (on) MaterialTheme.colorScheme.onSurface else StashdThemeExt.colors.muted,
+                )
+            }
+            if (item.isFolder) Icon(Icons.Rounded.ChevronRight, "Open", tint = StashdThemeExt.colors.muted)
+        }
+    }
+    item { Spacer(Modifier.height(16.dp)) }
 }
 
 @Composable
@@ -328,12 +342,15 @@ private fun SelectionBar(state: BrowserUiState, onClear: () -> Unit, onDownload:
 
 /** Screen 4 · Destination and options. */
 @Composable
-private fun DestinationSheet(vm: BrowserViewModel, summary: String, count: Int, onCancel: () -> Unit, onStart: () -> Unit) {
+private fun DestinationSheet(
+    vm: BrowserViewModel, summary: String, count: Int, starting: Boolean,
+    onCancel: () -> Unit, onOpenDownload: (Long) -> Unit,
+) {
     val settings by vm.settings.collectAsState()
     val startError by vm.startError.collectAsState()
     val context = LocalContext.current
     // UIDT/foreground downloads show a progress notification; ask once (Android 13+), start either way.
-    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { onStart() }
+    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { vm.startDownload(onOpenDownload) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         if (uri != null) {
             try {
@@ -363,18 +380,23 @@ private fun DestinationSheet(vm: BrowserViewModel, summary: String, count: Int, 
         OptionRow("Unmetered networks only", "Wait when the connection is marked as metered", settings.wifiOnly, vm::setWifiOnly)
         OptionRow("Skip files already on phone", "Matched by name and size", settings.skipExisting, vm::setSkipExisting)
         Text("Notifications show progress and Pause/Cancel controls. Downloads still work if you decline; reopen Stashd for controls.", style = MaterialTheme.typography.bodyMedium)
-        startError?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
+        startError?.let { error ->
+            Text(error.message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+            error.activeBatchId?.let { id ->
+                OutlinedButton(onClick = { onOpenDownload(id) }) { Text("Open active download") }
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(onClick = { vm.clearStartError(); onCancel() }) { Text("Cancel") }
+            OutlinedButton(enabled = !starting, onClick = { vm.clearStartError(); onCancel() }) { Text("Cancel") }
             Button(
                 onClick = {
                     val needsAsk = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                         !settings.notificationsAsked && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                    if (needsAsk) { vm.markNotificationsAsked(); notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS) } else onStart()
+                    if (needsAsk) { vm.markNotificationsAsked(); notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS) } else vm.startDownload(onOpenDownload)
                 },
-                enabled = settings.lastDestTreeUri != null,
+                enabled = count > 0 && !starting && settings.lastDestTreeUri != null,
                 modifier = Modifier.weight(1f),
-            ) { Text("Start download") }
+            ) { Text(if (starting) "Starting…" else "Start download") }
         }
     }
 }

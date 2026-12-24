@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0-rc.3
+
+- Add Stashd Preview, an independent Android package signed with a debug certificate. It copies selected files and directory trees through Android document providers, including offline local copies.
+- Use the same queue, integrity checks and History for picker and Drive sources. Release source-only grants after the last History record is removed.
+- Read Drive responses off the UI thread and handle rejected tokens, incomplete lists, destination changes, storage errors and interrupted transfers.
+- Restore the intended download after sign-in or a notification. Keep selection controls reachable at large font sizes and reopen saved files from History.
+- Increase version code to 7. The release build still requires its original key and Google configuration.
+
 ## 0.4.0-rc.2
 
 - Preserve saved partial-byte counts when Pause or a network failure interrupts remote metadata refresh before the downloader reports its offset.

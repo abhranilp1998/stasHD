@@ -14,6 +14,8 @@ import com.abhranil.stashd.data.auth.ConsentResult
 import com.abhranil.stashd.data.auth.DriveAuthorizer
 import com.abhranil.stashd.data.auth.SelectedAccount
 import com.abhranil.stashd.data.drive.DriveMode
+import com.abhranil.stashd.data.drive.PICKER_ROOT_ID
+import com.abhranil.stashd.data.drive.isInsideSource
 import com.abhranil.stashd.ui.components.rememberConsentLauncher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.combine
@@ -61,6 +63,7 @@ import com.abhranil.stashd.download.progress.ProgressBus
 import com.abhranil.stashd.download.progress.ProgressSnapshot
 import com.abhranil.stashd.download.worker.DownloadNotifier.Companion.formatBytes
 import com.abhranil.stashd.download.worker.DownloadNotifier.Companion.formatEta
+import com.abhranil.stashd.download.worker.SchedulerSelector
 import com.abhranil.stashd.ui.components.GradientProgressBar
 import com.abhranil.stashd.ui.components.Overline
 import com.abhranil.stashd.ui.theme.StashdRadii
@@ -86,7 +89,7 @@ class DownloadsViewModel @Inject constructor(
     private val controller: DownloadController,
     private val authorizer: DriveAuthorizer,
     private val account: SelectedAccount,
-    handle: SavedStateHandle = SavedStateHandle(),
+    private val handle: SavedStateHandle = SavedStateHandle(),
     private val settings: com.abhranil.stashd.data.settings.SettingsStore? = null,
 ) : ViewModel() {
     val preferences = (settings?.settings ?: flowOf(com.abhranil.stashd.data.settings.Settings()))
@@ -113,7 +116,10 @@ class DownloadsViewModel @Inject constructor(
     val consentIntent = _consentIntent.asStateFlow()
     private val _signInRequired = MutableStateFlow(false)
     val signInRequired = _signInRequired.asStateFlow()
-    private var consentBatchId: Long? = null
+    // Android can recreate this screen while Google's consent activity is in front.
+    private var consentBatchId: Long?
+        get() = handle["pendingConsentBatchId"]
+        set(value) { handle["pendingConsentBatchId"] = value }
 
     fun pause() = act { controller.pause(it) }
     fun resume() { batch.value?.id?.let(::resumeBatch) }
@@ -124,12 +130,14 @@ class DownloadsViewModel @Inject constructor(
         try {
             val b = dao.batchOnce(id) ?: return@launch
             if (b.state != BatchState.PAUSED) return@launch
-            if (!DriveMode.useFake && account.email() == null) {
+            _signInRequired.value = false
+            val requiresGoogle = b.rootFolderId != PICKER_ROOT_ID
+            if (requiresGoogle && !DriveMode.useFake && account.email() == null) {
                 _signInRequired.value = true
                 _error.value = "Sign in to Google before resuming this download."
                 return@launch
             }
-            if (b.pauseReason == PauseReason.AUTH || b.pauseReason == PauseReason.NEEDS_CONSENT) {
+            if (requiresGoogle && (b.pauseReason == PauseReason.AUTH || b.pauseReason == PauseReason.NEEDS_CONSENT)) {
                 when (val result = authorizer.authorize()) {
                     AuthorizationOutcome.Granted -> controller.resume(id)
                     is AuthorizationOutcome.NeedsConsent -> { consentBatchId = id; _consentIntent.value = result.pendingIntent }
@@ -150,7 +158,24 @@ class DownloadsViewModel @Inject constructor(
         }
         consentBatchId = null
     }
-    fun restoreDestination(uri: String) = act { controller.restoreDestination(it, uri); controller.resume(it) }
+    fun restoreDestination(id: Long, uri: String, persistAccess: () -> Unit = {}) = actOn(id) {
+        val current = dao.batchOnce(id)
+        check(current?.state == BatchState.PAUSED && current.pauseReason == PauseReason.DESTINATION_REVOKED) {
+            "This download no longer needs folder access."
+        }
+        if (current.rootFolderId == PICKER_ROOT_ID) {
+            val destination = uri.toUri()
+            require(dao.items(id).none { isInsideSource(it.nodeId.toUri(), destination) }) {
+                "Choose a destination outside the source folder."
+            }
+        }
+        // Do not retain access for a stale picker result or a rejected source/destination pair.
+        try { persistAccess() } catch (_: SecurityException) {
+            throw IllegalStateException("Couldn't keep access to that folder. Choose it again.")
+        }
+        controller.restoreDestination(id, uri)
+        controller.resume(id)
+    }
     fun cancel() = act { controller.cancel(it) }
     fun retryFailed() = act { controller.retryFailed(it) }
     fun restart(onStarted: (Long) -> Unit) = act { controller.restart(it)?.let(onStarted) }
@@ -177,7 +202,7 @@ fun DownloadsScreen(
     onNotificationPreview: () -> Unit,
     onHistory: () -> Unit,
     onHelp: () -> Unit = {},
-    onSignIn: () -> Unit,
+    onSignIn: (Long) -> Unit,
     onRestarted: (Long) -> Unit,
     resumeBatchId: Long? = null,
     onResumeHandled: () -> Unit = {},
@@ -192,14 +217,14 @@ fun DownloadsScreen(
     val signInRequired by vm.signInRequired.collectAsState()
     val launchConsent = rememberConsentLauncher(vm::onConsentResult)
     val context = LocalContext.current
-    var folderError by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+    var folderBatchId by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf<Long?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) {
-            try {
+        val id = folderBatchId
+        folderBatchId = null
+        if (uri != null && id != null) {
+            vm.restoreDestination(id, uri.toString()) {
                 context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-                folderError = null
-                vm.restoreDestination(uri.toString())
-            } catch (_: SecurityException) { folderError = "Couldn't keep access to that folder. Choose it again." }
+            }
         }
     }
     LaunchedEffect(consent) { consent?.let { vm.consentLaunched(); launchConsent(it) } }
@@ -225,7 +250,10 @@ fun DownloadsScreen(
     ) { padding ->
         val b = batch
         if (b == null) {
-            CenterState { Text("No downloads yet. Pick files or folders in a Drive link and tap Download.", style = MaterialTheme.typography.bodyMedium) }
+            val instructions = if (com.abhranil.stashd.BuildConfig.BUILD_TYPE == "preview")
+                "Choose files or a folder with the Android file picker."
+            else "Open a Drive folder link or choose files with the Android file picker."
+            CenterState { Text("No downloads yet. $instructions", style = MaterialTheme.typography.bodyMedium) }
             return@Scaffold
         }
         val done = live?.bytesDone ?: totals?.doneBytes ?: 0L
@@ -245,7 +273,7 @@ fun DownloadsScreen(
                 Text("$cleanupCount unfinished files still need cleanup. Completed files are safe.")
                 androidx.compose.material3.TextButton(onClick = onHelp) { Text("Restore access and retry cleanup") }
             }
-            if (preferences.guideStep < 6) item {
+            if (preferences.guideStep < 6 && b.rootFolderId != PICKER_ROOT_ID) item {
                 GuideCard(if (b.state.isActive) 4 else 5, onSkip = vm::hideGuide)
             }
             item {
@@ -253,14 +281,16 @@ fun DownloadsScreen(
                     Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, StashdRadii.heroCard).padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Overline(if (b.state.isActive && b.state != BatchState.PAUSED && (!network.first || (b.wifiOnly && network.second)))
-                        (if (!network.first) "Waiting for a connection" else "Waiting for an unmetered connection") else stateLabel(b, live), color = MaterialTheme.colorScheme.primary)
+                    Overline(
+                        networkWaitLabel(b, network.first, network.second) ?: stateLabel(b, live),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                     Text(b.rootName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("Save location: ${android.net.Uri.decode(b.destTreeUri).substringAfterLast(':')}", style = MaterialTheme.typography.labelMedium)
                     if (b.state == BatchState.EXPANDING) {
                         Text("Scanning folders\u2026 ${live?.foldersScanned ?: 0} scanned, ${live?.totalFiles ?: 0} files found", style = MaterialTheme.typography.bodyMedium)
                         if (live?.expanding == true) androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        else Text("Android will start scanning when the network and system allow it.", style = MaterialTheme.typography.labelMedium)
+                        else Text("Waiting for Android to start scanning.", style = MaterialTheme.typography.labelMedium)
                     } else {
                         Text("${(fraction * 100).toInt()}%", style = MaterialTheme.typography.displayLarge)
                         Text("${formatBytes(done)} of ${formatBytes(total)}", style = MaterialTheme.typography.bodyMedium)
@@ -299,8 +329,12 @@ fun DownloadsScreen(
                             OutlinedButton(enabled = !busy, onClick = vm::cancel) { Text("Cancel") }
                         }
                         BatchState.PAUSED -> {
-                            if (signInRequired) Button(onClick = onSignIn, modifier = Modifier.weight(1f)) { Text("Sign in") }
-                            else if (b.pauseReason == PauseReason.DESTINATION_REVOKED) Button(onClick = { picker.launch(b.destTreeUri.toUri()) }, modifier = Modifier.weight(1f)) { Text("Choose folder") }
+                            if (signInRequired) Button(onClick = { onSignIn(b.id) }, modifier = Modifier.weight(1f)) { Text("Sign in") }
+                            else if (b.pauseReason == PauseReason.DESTINATION_REVOKED) Button(
+                                enabled = !busy,
+                                onClick = { folderBatchId = b.id; picker.launch(b.destTreeUri.toUri()) },
+                                modifier = Modifier.weight(1f),
+                            ) { Text("Choose folder") }
                             else Button(enabled = !busy, onClick = vm::resume, modifier = Modifier.weight(1f)) { Text("Resume") }
                             OutlinedButton(enabled = !busy, onClick = vm::cancel) { Text("Cancel") }
                         }
@@ -313,23 +347,20 @@ fun DownloadsScreen(
             if (b.state == BatchState.COMPLETED || b.state == BatchState.COMPLETED_WITH_ERRORS) item {
                 Text(when {
                     totals == null -> "Checking saved files…"
-                    (totals?.doneFiles ?: 0) > 0 -> "Saved locally. Your Drive originals are unchanged."
+                    (totals?.doneFiles ?: 0) > 0 -> "Saved locally. Your original files are unchanged."
                     else -> "No new files were saved. Check History for skipped items and failures."
                 }, style = MaterialTheme.typography.bodyMedium)
             }
-            items(completed, key = { "saved-${it.id}" }) { file ->
-                androidx.compose.material3.TextButton(onClick = { file.finalUri?.let { openDownloaded(context, it) } }) {
-                    Text("Open ${file.finalName ?: file.plannedName}")
-                }
-            }
-            if (b.state == BatchState.PAUSED || b.state.isActive) item {
+            error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
+            if (b.state.isActive) item {
+                val pauseHelp = if (b.rootFolderId == PICKER_ROOT_ID)
+                    "Pause keeps partial files. Resume may restart a file if its provider cannot continue from the saved position."
+                else "Pause keeps partial files and resumes where it stopped."
                 Text(
-                    "Pause keeps partial files and resumes where it stopped. Cancel removes unfinished partial files when possible; cleanup failures remain visible and can be retried in Help. Completed files stay.",
+                    "$pauseHelp Cancel removes unfinished files when possible. You can retry cleanup in Help. Completed files stay.",
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
-            folderError?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
             if (b.state == BatchState.PAUSED && b.pauseReason == PauseReason.DESTINATION_REVOKED) item {
                 Text("Choose the original folder to keep partial downloads. A different folder restarts unfinished files; completed files stay where they are.", style = MaterialTheme.typography.bodyMedium)
             }
@@ -338,11 +369,31 @@ fun DownloadsScreen(
                 items(failed, key = { it.id }) { t ->
                     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, StashdRadii.listCard).padding(12.dp)) {
                         Text((t.dirSegments + (t.finalName ?: t.plannedName)).joinToString("/"), style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text("${t.errorReason?.name?.lowercase()?.replace('_', ' ') ?: "error"}: ${t.errorMessage.orEmpty()}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
+                        val reason = if (b.rootFolderId == PICKER_ROOT_ID) reasonText(t)
+                        else "${t.errorReason?.name?.lowercase()?.replace('_', ' ') ?: "error"}: ${t.errorMessage.orEmpty()}"
+                        Text(reason, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
+            items(completed, key = { "saved-${it.id}" }) { file ->
+                val path = (file.dirSegments + (file.finalName ?: file.plannedName)).joinToString("/")
+                if (file.finalUri == null) Text("Saved $path", style = MaterialTheme.typography.bodyMedium)
+                else androidx.compose.material3.TextButton(onClick = { openDownloaded(context, file.finalUri) }) {
+                    Text("Open $path")
+                }
+            }
         }
+    }
+}
+
+internal fun networkWaitLabel(b: DownloadBatchEntity, connected: Boolean, metered: Boolean): String? {
+    if (!b.state.isActive || b.state == BatchState.PAUSED) return null
+    val required = SchedulerSelector.requiredNetwork(b)
+    return when {
+        required == androidx.work.NetworkType.NOT_REQUIRED -> null
+        !connected -> "Waiting for a connection"
+        required == androidx.work.NetworkType.UNMETERED && metered -> "Waiting for an unmetered connection"
+        else -> null
     }
 }
 
@@ -353,7 +404,8 @@ private fun stateLabel(b: DownloadBatchEntity, live: ProgressSnapshot?): String 
     BatchState.PAUSED -> when (b.pauseReason) {
         PauseReason.STORAGE_FULL -> "paused \u00b7 storage full"
         PauseReason.DESTINATION_REVOKED -> "paused \u00b7 folder access lost"
-        PauseReason.NEEDS_CONSENT, PauseReason.AUTH -> "paused \u00b7 sign in again"
+        PauseReason.NEEDS_CONSENT, PauseReason.AUTH ->
+            if (b.rootFolderId == PICKER_ROOT_ID) "paused" else "paused \u00b7 sign in again"
         PauseReason.SYSTEM -> "paused by system"
         PauseReason.USER, null -> "paused"
     }

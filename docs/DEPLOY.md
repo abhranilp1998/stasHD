@@ -1,5 +1,15 @@
 # Release acceptance
 
+## 0.4.0-rc.3 preview · 25 December 2026
+
+- Version code 7, package `com.abhranil.stashd.preview`, debug certificate, minified and non-debuggable. The existing signed Stashd installation is separate.
+- JDK 17 on macOS passed all 229 JVM/Robolectric tests. Both debug and preview lint reports show zero issues. Built the preview and the debug instrumentation APK.
+- An isolated API 37 emulator with 16 KB pages ran the preview alongside the public rc.2 app. Android's picker supplied a folder with an empty file, a 22-byte text file and a nested 16 MiB binary. With notifications denied the preview completed 3/3. Pulling the result back and comparing directories found all 16,777,238 bytes identical, with matching paths and no partial files. An in-place preview reinstall preserved History. Download again skipped the three existing matches without duplicating files.
+- The public rc.2 release matched all six checksums, its expected source commit and the pinned permanent certificate. On the clean emulator, Continue with Google reached Google Play services account setup. Cancelling returned to Welcome.
+- Live Google Drive authorization, cloud-provider behavior and physical-device acceptance remain unverified. The preview is for testing Android picker transfers. It does not replace the signed Drive APK. See the [plan](IMPLEMENTATION.md) and [phone checklist](PHONE-TEST-CHECKLIST.md).
+
+## Previous releases
+
 Candidate: **0.3.1-rc.1**, versionCode 4. Evidence recorded on 16 November 2026. This checklist separates completed checks from work that needs the owner's Google account or physical phone.
 
 ## Completed locally

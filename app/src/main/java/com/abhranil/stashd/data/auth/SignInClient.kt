@@ -5,12 +5,18 @@ import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialInterruptedException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
 import com.abhranil.stashd.BuildConfig
 import com.abhranil.stashd.data.drive.DriveMode
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -29,9 +35,7 @@ class SignInClient @Inject constructor(@param:ApplicationContext private val app
 
     /** Must be called with an Activity context; shows the Sign in with Google sheet. */
     suspend fun signIn(activityContext: Context): SignedInAccount {
-        check(isConfigured) { "WEB_CLIENT_ID is empty. See SETUP.md." }
-        // TODO(cloud-setup): needs the WEB client ID (not the Android one) as serverClientId; DEVELOPER_ERROR here
-        //   usually means the Android client's package/SHA-1 doesn't match this build.
+        check(isConfigured) { "Google sign-in is unavailable in this build. Choose files with the Android file picker." }
         val option = GetSignInWithGoogleOption.Builder(BuildConfig.WEB_CLIENT_ID).build()
         val request = GetCredentialRequest.Builder().addCredentialOption(option).build()
         val response = try {
@@ -40,13 +44,31 @@ class SignInClient @Inject constructor(@param:ApplicationContext private val app
             throw SignInCancelledException()
         } catch (e: NoCredentialException) {
             throw IllegalStateException("No Google account available on this device. Add one in Settings.", e)
+        } catch (e: GetCredentialException) {
+            val message = when (e) {
+                is GetCredentialInterruptedException -> "Sign-in was interrupted. Tap Continue with Google to try again."
+                is GetCredentialProviderConfigurationException, is GetCredentialUnsupportedException ->
+                    "Google sign-in is unavailable. Check Google Play services or choose files with the Android file picker."
+                else -> "Google sign-in failed. Check your connection and Google account, then try again."
+            }
+            throw IllegalStateException(message, e)
         }
-        val google = GoogleIdTokenCredential.createFrom(response.credential.data)
+        val google = try {
+            GoogleIdTokenCredential.createFrom(response.credential.data)
+        } catch (e: GoogleIdTokenParsingException) {
+            throw IllegalStateException("Google returned an unreadable sign-in result. Please try again.", e)
+        }
         return SignedInAccount(email = google.id, displayName = google.displayName)
     }
 
     suspend fun signOut() {
-        runCatching { CredentialManager.create(appContext).clearCredentialState(ClearCredentialStateRequest()) }
+        try {
+            CredentialManager.create(appContext).clearCredentialState(ClearCredentialStateRequest())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: androidx.credentials.exceptions.ClearCredentialException) {
+            // A provider failure must not prevent clearing Stashd's local account and listings.
+        }
     }
 
     /** Next sign-in shows the account picker instead of silently reusing the last account. */

@@ -53,6 +53,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.abhranil.stashd.data.auth.SignInClient
 import com.abhranil.stashd.data.settings.SettingsStore
 import com.abhranil.stashd.ui.components.GradientProgressBar
@@ -79,7 +80,8 @@ class AuthViewModel @Inject constructor(
     private val settings: SettingsStore,
     private val session: com.abhranil.stashd.data.auth.AccountSession,
 ) : ViewModel() {
-    private val _state = MutableStateFlow<WelcomeState>(WelcomeState.Idle)
+    private val restoreAccount = signInClient.isConfigured && handle.get<Boolean>("autoStart") != true
+    private val _state = MutableStateFlow<WelcomeState>(if (restoreAccount) WelcomeState.Working else WelcomeState.Idle)
     val state: StateFlow<WelcomeState> = _state.asStateFlow()
 
     /** True once when this Welcome was opened by "Switch account" (survives rotation without re-firing). */
@@ -89,14 +91,13 @@ class AuthViewModel @Inject constructor(
         return signInClient.isConfigured
     }
 
-init {
-        viewModelScope.launch {
-            if (handle.get<Boolean>("autoStart") != true && settings.email() != null) {
-                _state.value = WelcomeState.Working
-                _state.value = try {
-                    if (authorizer.authorize() == AuthorizationOutcome.Granted) WelcomeState.Done else WelcomeState.Idle
-                } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { WelcomeState.Idle }
-            }
+    init {
+        if (restoreAccount) viewModelScope.launch {
+            _state.value = try {
+                if (settings.email() != null && authorizer.authorize() == AuthorizationOutcome.Granted) WelcomeState.Done
+                else WelcomeState.Idle
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { WelcomeState.Idle }
         }
     }
 
@@ -110,12 +111,14 @@ init {
                 if (settings.email() != account.email) session.signOut()
                 settings.setAccount(account.email)
                 authorizer.onAccountChanged(account.email)
+                authorizeDrive()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: SignInCancelledException) {
                 _state.value = WelcomeState.Message("Sign-in cancelled.", isError = false); return@launch
             } catch (e: Exception) {
                 _state.value = WelcomeState.Message(e.message ?: "Sign-in failed."); return@launch
             }
-            authorizeDrive()
         }
     }
 
@@ -141,20 +144,23 @@ init {
 
 /** Screen 1 · Welcome and Google sign-in. */
 @Composable
-fun WelcomeScreen(onSignedIn: () -> Unit, onHelp: () -> Unit = {}, vm: AuthViewModel = hiltViewModel()) {
+fun WelcomeScreen(onSignedIn: () -> Unit, onPickDocuments: () -> Unit, onHelp: () -> Unit = {}, vm: AuthViewModel = hiltViewModel()) {
     var entered by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     LaunchedEffect(Unit) { entered = true }
     val logoScale by androidx.compose.animation.core.animateFloatAsState(if (entered) 1f else 0.92f, androidx.compose.animation.core.tween(260), label = "Stashd entrance")
     val context = LocalContext.current
     val state by vm.state.collectAsState()
     val launchConsent = rememberConsentLauncher(vm::onConsentResult)
-    LaunchedEffect(Unit) { if (vm.consumeAutoStart()) (context as? Activity)?.let(vm::start) }
-    LaunchedEffect(state) {
+    // A notification can open Downloads while silent sign-in is running. Welcome must not
+    // redirect or launch Google UI from underneath another screen.
+    LifecycleResumeEffect(state) {
         when (val s = state) {
+            WelcomeState.Idle -> if (vm.consumeAutoStart()) (context as? Activity)?.let(vm::start)
             WelcomeState.Done -> onSignedIn()
             is WelcomeState.NeedsConsent -> { vm.consentLaunched(); launchConsent(s.pendingIntent) }
             else -> Unit
         }
+        onPauseOrDispose { }
     }
 
     Column(
@@ -215,6 +221,12 @@ fun WelcomeScreen(onSignedIn: () -> Unit, onHelp: () -> Unit = {}, vm: AuthViewM
                     Spacer(Modifier.width(12.dp))
                 }
                 Text(if (vm.signInClient.isConfigured) "Continue with Google" else "Continue (demo)", style = MaterialTheme.typography.labelLarge)
+            }
+        }
+        if (com.abhranil.stashd.BuildConfig.BUILD_TYPE != "preview") {
+            Spacer(Modifier.height(12.dp))
+            androidx.compose.material3.OutlinedButton(onClick = onPickDocuments, enabled = !working, modifier = Modifier.fillMaxWidth()) {
+                Text("Choose files without signing in")
             }
         }
         Spacer(Modifier.height(16.dp))

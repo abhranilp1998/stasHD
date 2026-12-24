@@ -120,7 +120,7 @@ class HomeViewModel @Inject constructor(
                 val item = drive.resolve(link)
                 if (!item.isFolder) throw DriveError.NotAFolder(item)
                 if (_state.value.link != input) return@launch
-                val key = item.resourceKey ?: link.resourceKey
+                val key = item.resourceKey ?: link.resourceKey?.takeIf { item.id == link.id }
                 rootDao.upsert(
                     (rootDao.byFolderId(item.id) ?: DriveRootEntity(item.id, key, item.name, 0, 0, 0, 0))
                         .copy(resourceKey = key, name = item.name, lastOpenedAt = System.currentTimeMillis())
@@ -137,6 +137,9 @@ class HomeViewModel @Inject constructor(
     }
 
     fun openRecent(root: DriveRootEntity) = viewModelScope.launch {
+        validation?.cancel()
+        validation = null
+        _state.update { it.copy(checking = false, consentIntent = null) }
         rootDao.upsert(root.copy(lastOpenedAt = System.currentTimeMillis()))
         _state.update { it.copy(navigateTo = OpenFolder(root.folderId, root.resourceKey, root.name)) }
     }
@@ -169,6 +172,7 @@ class HomeViewModel @Inject constructor(
 fun HomeScreen(
     onOpenFolder: (id: String, resourceKey: String?, name: String) -> Unit,
     onHistory: () -> Unit,
+    onPickDocuments: () -> Unit,
     onHelp: () -> Unit = {},
     onDownloads: () -> Unit,
     onSignedOut: (switchAccount: Boolean) -> Unit = {},
@@ -238,6 +242,8 @@ fun HomeScreen(
                         }
                     }
                 }
+                Spacer(Modifier.height(12.dp))
+                OutlinedButton(onClick = onPickDocuments, modifier = Modifier.fillMaxWidth()) { Text("Choose files with Android") }
                 Spacer(Modifier.height(24.dp))
                 Overline("Recent folders")
                 Spacer(Modifier.height(8.dp))

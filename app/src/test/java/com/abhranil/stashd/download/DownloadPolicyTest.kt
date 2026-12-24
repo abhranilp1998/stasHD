@@ -3,6 +3,7 @@ package com.abhranil.stashd.download
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.NetworkType
 import com.abhranil.stashd.data.auth.NeedsConsentException
 import com.abhranil.stashd.data.db.BatchState
 import com.abhranil.stashd.data.db.DownloadBatchEntity
@@ -11,6 +12,7 @@ import com.abhranil.stashd.data.db.FileTaskEntity
 import com.abhranil.stashd.data.db.PauseReason
 import com.abhranil.stashd.data.db.StashdDatabase
 import com.abhranil.stashd.data.drive.DriveError
+import com.abhranil.stashd.data.drive.PICKER_ROOT_ID
 import com.abhranil.stashd.download.core.ChecksumMismatch
 import com.abhranil.stashd.download.core.FailureDecision
 import com.abhranil.stashd.download.core.FailureDecision.Kind
@@ -65,6 +67,18 @@ class DownloadPolicyTest {
         assertEquals(SchedulerSelector.Kind.WORK_MANAGER, SchedulerSelector.preferred(33))
         assertEquals(SchedulerSelector.Kind.UIDT, SchedulerSelector.preferred(34))
         assertEquals(SchedulerSelector.Kind.UIDT, SchedulerSelector.preferred(36))
+    }
+
+    @Test fun pickerCanCopyOfflineWithoutRelaxingUnmeteredOrDriveConstraints() {
+        val picker = DownloadBatchEntity(rootFolderId = PICKER_ROOT_ID, rootName = "Files", destTreeUri = "d",
+            keepStructure = false, wifiOnly = false, skipExisting = false, state = BatchState.EXPANDING, createdAt = 0)
+        assertEquals(NetworkType.NOT_REQUIRED, SchedulerSelector.requiredNetwork(picker))
+        assertEquals(SchedulerSelector.Kind.WORK_MANAGER, SchedulerSelector.preferred(35, picker))
+        assertEquals(SchedulerSelector.Kind.WORK_MANAGER, SchedulerSelector.preferred(30, picker))
+        assertEquals(NetworkType.UNMETERED, SchedulerSelector.requiredNetwork(picker.copy(wifiOnly = true)))
+        val drive = picker.copy(rootFolderId = "drive-root")
+        assertEquals(NetworkType.CONNECTED, SchedulerSelector.requiredNetwork(drive))
+        assertEquals(SchedulerSelector.Kind.UIDT, SchedulerSelector.preferred(35, drive))
     }
 
     @Test fun taskTableDedupsByFileAndPersistsResumeState() = runTest {

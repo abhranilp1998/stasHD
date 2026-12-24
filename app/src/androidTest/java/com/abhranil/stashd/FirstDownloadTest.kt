@@ -16,6 +16,14 @@ class FirstDownloadTest {
         compose.onNodeWithText("Open or select").performScrollTo().assertIsDisplayed()
     }
 
+    @Test fun androidPickerDoesNotRequireGoogleAndWaitsForSelection() {
+        compose.onNodeWithText("Choose files without signing in").performScrollTo().performClick()
+        compose.onNodeWithText("Files").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Folder").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Choose destination").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Start download").performScrollTo().assertIsNotEnabled()
+    }
+
     @Test fun largeTextSelectionAndDestinationActionsStayReachable() {
         compose.onNodeWithText("Continue (demo)").performScrollTo().performClick()
         compose.onNodeWithText("Open demo folder").performScrollTo().performClick()

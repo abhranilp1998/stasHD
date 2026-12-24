@@ -17,6 +17,8 @@ import com.abhranil.stashd.data.db.DriveRootDao
 import com.abhranil.stashd.data.db.StashdDatabase
 import com.abhranil.stashd.data.db.StashdMigrations
 import com.abhranil.stashd.data.drive.DriveRepository
+import com.abhranil.stashd.data.drive.PickerRepository
+import com.abhranil.stashd.data.drive.SourceRepository
 import com.abhranil.stashd.data.drive.DriveApiConfig
 import com.abhranil.stashd.data.drive.DriveCache
 import com.abhranil.stashd.data.drive.FolderCache
@@ -69,15 +71,10 @@ object AppModule {
     @Provides @Singleton
     fun driveApiConfig(): DriveApiConfig = DriveApiConfig()
 
-    /**
-     * Real Drive when a Web client ID is configured; sample data otherwise (or when a debug build sets
-     * stashd.fakeDrive=true). Both are lazy so the unused one is never constructed.
-     */
-    // TODO(cloud-setup): RealDriveRepository is selected only when DriveMode.useFake is false (Web client ID set).
-    //   Until then FakeDriveRepository serves sample data; force it anyway with stashd.fakeDrive=true.
     @Provides @Singleton
-    fun driveRepository(real: Provider<RealDriveRepository>, fake: Provider<FakeDriveRepository>): DriveRepository =
-        if (DriveMode.useFake) fake.get() else real.get()
+    fun driveRepository(real: Provider<RealDriveRepository>, fake: Provider<FakeDriveRepository>, picker: PickerRepository): DriveRepository =
+        if (BuildConfig.BUILD_TYPE == "preview" && DriveMode.useFake) picker
+        else SourceRepository(if (DriveMode.useFake) fake.get() else real.get(), picker)
 
     @Provides @Singleton
     fun workManager(@ApplicationContext context: Context): WorkManager = WorkManager.getInstance(context)

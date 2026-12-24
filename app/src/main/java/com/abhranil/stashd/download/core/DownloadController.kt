@@ -7,10 +7,12 @@ import com.abhranil.stashd.data.db.DownloadBatchEntity
 import com.abhranil.stashd.data.db.DownloadDao
 import com.abhranil.stashd.data.db.PauseReason
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
 /** Hands a batch to the OS. UIDT on Android 14+, WorkManager otherwise; both end up in [BatchRunner.run]. */
@@ -121,8 +123,8 @@ class DownloadController(
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { destinations.open(treeUri).checkAccess() }
             if (batch.destTreeUri != treeUri) {
                 registry.stop(batchId)
-                deletePartials(batch)
                 dao.replaceDestination(batchId, treeUri)
+                cleanupPendingUnlocked()
             }
         }
     }
@@ -131,11 +133,13 @@ class DownloadController(
         transitions.withLock {
             val b = dao.batchOnce(batchId) ?: return
             if (!b.state.isActive) return
-            if (dao.cancelActiveBatch(batchId, clock()) == 0) return
-            registry.stop(batchId)
-            scheduler.unschedule(batchId)
-            deletePartials(b)
-            dao.cancelOpenTasks(batchId)
+            // Once Cancel commits, the runner must stop even if the initiating screen goes away.
+            withContext(NonCancellable) {
+                if (dao.cancelActiveBatch(batchId, clock()) == 0) return@withContext
+                registry.stop(batchId)
+                scheduler.unschedule(batchId)
+            }
+            cleanupPendingUnlocked()
         }
     }
 
@@ -184,7 +188,7 @@ class DownloadController(
     suspend fun forget(batchId: Long) = transitions.withLock {
         val b = dao.batchOnce(batchId) ?: return@withLock
         check(!b.state.isActive) { "Finish or cancel this download first." }
-        deletePartials(b)
+        dao.queuePartialCleanup(batchId)
         cleanupPendingUnlocked()
         check(dao.pendingCleanup().none { it.id.startsWith("$batchId:") }) { "Some unfinished files could not be removed. Restore folder access and retry cleanup in Help before removing this record." }
         dao.deleteFinishedBatch(batchId)
@@ -198,14 +202,6 @@ class DownloadController(
             }
             throw e
         }
-    }
-
-    private suspend fun deletePartials(b: DownloadBatchEntity) {
-        for (t in dao.tasksWithPartials(b.id)) {
-            dao.saveCleanup(com.abhranil.stashd.data.db.PendingCleanupEntity(
-                id = "${b.id}:${t.id}", treeUri = b.destTreeUri, dirSegments = t.dirSegments, tempName = t.tempName!!))
-        }
-        cleanupPendingUnlocked()
     }
 
     /** Durable backlog survives cancellation, destination replacement and process death. */

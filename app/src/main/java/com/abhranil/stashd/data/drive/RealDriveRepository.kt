@@ -13,7 +13,6 @@ import okhttp3.Response
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /** Base URL is injectable so tests can point at MockWebServer. */
@@ -22,9 +21,6 @@ class DriveApiConfig(val baseUrl: HttpUrl = DEFAULT_BASE_URL.toHttpUrl()) {
 }
 
 /**
- * TODO(cloud-setup): only instantiated when a Web client ID is configured (see AppModule.driveRepository);
- *   verified against MockWebServer only until then.
- *
  * Drive REST v3 over OkHttp.
  * - Token from [TokenProvider] on every call, never stored here; on 401 the token is cleared and the call retried once.
  * - Resource keys go in [ResourceKeys.HEADER] for the folder being listed / item being fetched.
@@ -86,28 +82,30 @@ class RealDriveRepository @Inject constructor(
             .addQueryParameter("alt", "media")
             .addQueryParameter("supportsAllDrives", "true")
             .build()
-        var transferCall: Call? = null
-        val response = execute(url, ResourceKeys.header(fileId to resourceKey), onCall = { transferCall = it }) {
+        return execute(url, ResourceKeys.header(fileId to resourceKey), extra = {
             // identity: no transparent gzip, so byte offsets and Content-Length mean what they say.
             header("Accept-Encoding", "identity")
             if (fromByte > 0) header("Range", "bytes=$fromByte-")
-        }
-        try {
+        }) { response, call ->
             when (response.code) {
                 206 -> {
                     val cr = response.header("Content-Range")
-                    val m = cr?.let(CONTENT_RANGE::matchEntire)
-                    val start = m?.groupValues?.get(1)?.toLongOrNull()
-                    if (start != fromByte) throw DriveError.RangeMismatch(fromByte, cr)
-                    return Download(response, start, m.groupValues[3].toLongOrNull(), transferCall!!)
+                    val range = cr?.let(CONTENT_RANGE::matchEntire)?.groupValues
+                        ?: throw DriveError.RangeMismatch(fromByte, cr)
+                    val start = range[1].toLongOrNull()
+                    val end = range[2].toLongOrNull()
+                    val total = range[3].toLongOrNull()
+                    val length = response.body?.contentLength()?.takeIf { it >= 0 }
+                    if (start != fromByte || end == null || end < fromByte ||
+                        (range[3] != "*" && (total == null || end >= total)) ||
+                        (length != null && length - 1 != end - fromByte)
+                    ) throw DriveError.RangeMismatch(fromByte, cr)
+                    Download(response, fromByte, total, call)
                 }
-                200 -> return Download(response, 0L, response.body?.contentLength()?.takeIf { it >= 0 }, transferCall!!)
+                200 -> Download(response, 0L, response.body?.contentLength()?.takeIf { it >= 0 }, call)
                 416 -> throw DriveError.RangeNotSatisfiable(response.header("Content-Range")?.substringAfter('/')?.toLongOrNull())
                 else -> throw errorFor(response, fileId)
             }
-        } catch (e: Throwable) {
-            response.close()
-            throw e
         }
     }
 
@@ -120,30 +118,33 @@ class RealDriveRepository @Inject constructor(
     }
 
     private suspend fun <T> get(url: HttpUrl, resourceKeyHeader: String?, id: String, parse: (String) -> T): T =
-        execute(url, resourceKeyHeader).use { response ->
-            if (!response.isSuccessful) throw errorFor(response, id)
-            parse(response.body?.string().orEmpty())
+        execute(url, resourceKeyHeader) { response, _ ->
+            response.use {
+                if (!response.isSuccessful) throw errorFor(response, id)
+                parse(response.body?.string().orEmpty())
+            }
         }
 
-    /** Authorized request; on 401 clears the token and retries once. Returns an OPEN response (caller closes). */
-    private suspend fun execute(url: HttpUrl, resourceKeyHeader: String?, onCall: (Call) -> Unit = {}, extra: Request.Builder.() -> Unit = {}): Response {
-        var token = tokens.token()
+    /** Always clear a rejected token, including the second 401, so Resume must reauthorize. */
+    private suspend fun <T> execute(
+        url: HttpUrl,
+        resourceKeyHeader: String?,
+        extra: Request.Builder.() -> Unit = {},
+        read: (Response, Call) -> T,
+    ): T {
         for (attempt in 0..1) {
+            val token = tokens.token()
             val request = Request.Builder().url(url)
                 .header("Authorization", "Bearer $token")
                 .apply { if (resourceKeyHeader != null) header(ResourceKeys.HEADER, resourceKeyHeader) }
                 .apply(extra)
                 .build()
-            val call = client.newCall(request)
-            onCall(call)
-            val response = call.await()
-            if (response.code == 401 && attempt == 0) {
-                response.close()
+            try {
+                return client.newCall(request).awaitResponse(read)
+            } catch (e: DriveError.Unauthorized) {
                 tokens.invalidate(token)
-                token = tokens.token()
-                continue
+                if (attempt == 1) throw e
             }
-            return response
         }
         throw DriveError.Unauthorized()
     }
@@ -153,7 +154,6 @@ class RealDriveRepository @Inject constructor(
         val reason = body?.errors?.firstOrNull()?.reason.orEmpty()
         val retryAfter = response.header("Retry-After")?.toLongOrNull()?.times(1000)
         return when {
-            response.code == 401 -> DriveError.Unauthorized()
             response.code == 404 -> DriveError.NotFound(id)
             response.code == 403 && reason == "downloadQuotaExceeded" -> DriveError.RateLimited(300_000)
             response.code == 429 -> DriveError.RateLimited(retryAfter)
@@ -179,10 +179,26 @@ class RealDriveRepository @Inject constructor(
     }
 }
 
-internal suspend fun Call.await(): Response = suspendCancellableCoroutine { cont ->
+/**
+ * Read and decode JSON on OkHttp's dispatcher. Home and Browser call from the main thread, and
+ * receiving headers does not mean the body has arrived. Keep cancellation wired through the read.
+ * A successful media request transfers ownership of the open response to the downloader.
+ */
+private suspend fun <T> Call.awaitResponse(read: (Response, Call) -> T): T = suspendCancellableCoroutine { cont ->
     cont.invokeOnCancellation { cancel() }
     enqueue(object : Callback {
-        override fun onResponse(call: Call, response: Response) = cont.resume(response)
+        override fun onResponse(call: Call, response: Response) {
+            val result = try {
+                if (response.code == 401) throw DriveError.Unauthorized()
+                read(response, call)
+            } catch (e: Exception) {
+                response.close()
+                cont.resumeWithException(e)
+                return
+            }
+            // Cancellation can win after the callback but before the downloader receives its stream.
+            cont.resume(result) { _, _, _ -> response.close() }
+        }
         override fun onFailure(call: Call, e: IOException) { if (!cont.isCancelled) cont.resumeWithException(e) }
     })
 }

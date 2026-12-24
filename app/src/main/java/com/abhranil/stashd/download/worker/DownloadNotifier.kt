@@ -34,11 +34,13 @@ class DownloadNotifier @Inject constructor(@param:ApplicationContext private val
     /** Screen 6: title with %, current file, determinate bar, bytes · speed · ETA, Pause / Cancel. */
     fun progress(s: ProgressSnapshot, title: String): Notification {
         val pct = (s.fraction * 100).toInt()
+        val knownTotal = s.totalBytes > 0 && s.bytesDone <= s.totalBytes
         val (headline, detail) = if (s.expanding) {
             "Preparing $title" to "Scanning folders · ${s.foldersScanned} scanned · ${s.totalFiles} files found"
         } else {
-            "Downloading $title · $pct%" to buildString {
-                append(formatBytes(s.bytesDone)).append(" / ").append(formatBytes(s.totalBytes))
+            (if (knownTotal) "Downloading $title · $pct%" else "Downloading $title") to buildString {
+                append(formatBytes(s.bytesDone))
+                if (knownTotal) append(" / ").append(formatBytes(s.totalBytes))
                 if (s.bytesPerSecond > 0) append(" · ").append(formatBytes(s.bytesPerSecond.toLong())).append("/s")
                 s.etaSeconds?.let { append(" · ").append(formatEta(it)).append(" left") }
             }
@@ -48,7 +50,7 @@ class DownloadNotifier @Inject constructor(@param:ApplicationContext private val
             .setContentText(s.currentFile ?: detail)
             .setSubText(if (s.expanding) null else "${s.filesDone}/${s.totalFiles} files")
             .setStyle(NotificationCompat.BigTextStyle().bigText(listOfNotNull(s.currentFile, detail).joinToString("\n")))
-            .setProgress(100, pct, s.expanding || s.totalBytes <= 0)
+            .setProgress(100, pct, s.expanding || !knownTotal)
             .setOngoing(true)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)

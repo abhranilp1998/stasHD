@@ -25,8 +25,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT), navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
-        // Not on recreation (rotation): the intent would be re-delivered and resume twice.
+        // Restore only a notification request that was still waiting for a resumed Downloads screen.
         if (savedInstanceState == null) handleResume(intent)
+        else if (savedInstanceState.containsKey(PENDING_DOWNLOAD)) {
+            requestedDownload.value = savedInstanceState.getLong(PENDING_DOWNLOAD)
+        }
         setContent {
             // Dark is the primary look; a light/system option comes with settings (DataStore) later.
             StashdTheme(darkTheme = true) {
@@ -36,6 +39,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        requestedDownload.value?.let { outState.putLong(PENDING_DOWNLOAD, it) }
+        super.onSaveInstanceState(outState)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -52,5 +60,9 @@ class MainActivity : ComponentActivity() {
         intent.action = null
         if (id < 0 || (resume && id == 0L)) return
         requestedDownload.value = if (resume) id else -id
+    }
+
+    private companion object {
+        const val PENDING_DOWNLOAD = "stashd.pendingDownload"
     }
 }

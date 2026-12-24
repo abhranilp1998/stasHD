@@ -20,7 +20,7 @@ data class ProgressSnapshot(
     val currentFile: String? = null,
 ) {
     val fraction: Float get() = if (totalBytes <= 0) 0f else (bytesDone.toDouble() / totalBytes).toFloat().coerceIn(0f, 1f)
-    val etaSeconds: Long? get() = if (bytesPerSecond < 1.0) null else ((totalBytes - bytesDone) / bytesPerSecond).toLong()
+    val etaSeconds: Long? get() = if (bytesPerSecond < 1.0 || totalBytes <= bytesDone) null else ((totalBytes - bytesDone) / bytesPerSecond).toLong()
 }
 
 /** In-process hot channel from the running batch to the UI. Called per chunk; cheap. */

@@ -4,7 +4,9 @@ Stashd is one Android Gradle module, `com.abhranil.stashd`. The download engine 
 
 ## Flow
 
-Welcome authorizes Google access. Home validates a Drive folder link. Browser stores selections with folder IDs, names and resource keys. Start records a batch and its picks before scheduling it. Selection expansion recursively produces one task per target file ID, deduplicating overlaps and shortcuts.
+The [implementation plan](IMPLEMENTATION.md) shows both source paths and release gates. The Android picker accepts multiple documents or one folder tree. Picker batches persist the original content URIs in Room. Read access is retained across restarts, retries and repeat downloads until the last related history entry is removed. Picker jobs with no unmetered constraint use WorkManager so local files can be copied offline. Providers without seek support or reliable size and modification time restart a partial file from the beginning.
+
+For direct Drive access, Welcome authorizes Google access. Home validates a Drive folder link. Browser stores selections with folder IDs, names and resource keys. Start records a batch and its picks before scheduling it. Selection expansion recursively produces one task per target file ID, deduplicating overlaps and shortcuts.
 
 Folder allocation uses Drive identities as well as display names. Distinct sibling folders retain separate destination directories even when their names are identical, differ only by case, or sanitize to the same string. Files and directories share the destination-name reservation set.
 
@@ -20,7 +22,7 @@ Coroutine cancellation interrupts a stalled media request using OkHttp `Call.can
 
 ## Durable state
 
-Room schema **v6** contains Drive roots/nodes/edges/listings and download batches, picks and file tasks. Migration 4→5 adds the legacy checkpoint. Migration 5→6 adds finalization verification and selected-parent IDs. From v4 onward, upgrades use migrations; destructive fallback is limited to pre-download dev schemas 1–3.
+Room schema **v7** contains Drive roots/nodes/edges/listings and download batches, picks and file tasks. Migration 4→5 adds the legacy checkpoint. Migration 5→6 adds finalization verification and selected-parent IDs. Migration 6→7 adds retry counters, browser drafts and pending cleanup records. From v4 onward, upgrades use migrations; destructive fallback is limited to pre-download dev schemas 1–3.
 
 Only one active batch is allowed. Downloads defaults to the active batch, then the most recent batch. History and notification actions can route to a specific batch so a retried older batch is not confused with newer history.
 
@@ -38,4 +40,4 @@ Notification taps open Downloads. A Resume action is processed when that screen 
 
 Google access is read-only. Tokens are in memory, keyed to the selected account; HTTP logs redact credentials and resource keys. Signing out pauses active work, forgets the account/token and clears Drive caches while keeping local download history and files.
 
-Release and demo APKs use separate application IDs. Real releases require a Web OAuth client ID and permanent signing configuration. The demo is explicitly labelled and forces sample data. CI runs checks without signing credentials; the local release script signs, verifies and packages installable assets. See RELEASING.md for the key and publishing procedure.
+Release, preview and demo APKs use separate application IDs. The preview uses the developer’s debug key with debugging disabled. It opens the system picker directly. Without a configured client ID, it has no Drive API or demo browser. Real releases require a Web OAuth client ID and permanent signing configuration. The demo is explicitly labelled and forces sample data. CI runs checks without signing credentials; the local release script signs, verifies and packages installable assets. See RELEASING.md for the key and publishing procedure.

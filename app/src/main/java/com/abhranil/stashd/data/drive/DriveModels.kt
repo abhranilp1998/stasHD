@@ -77,8 +77,8 @@ sealed class DriveError(message: String) : Exception(message) {
     class CannotDownload(val reason: String) : DriveError("Drive won't let this file be downloaded ($reason)")
     /** 416: the requested start is past the end. [totalSize] from `Content-Range: bytes * /N`. */
     class RangeNotSatisfiable(val totalSize: Long?) : DriveError("Requested range not satisfiable")
-    /** 206 whose Content-Range doesn't start where we asked. */
-    class RangeMismatch(val requested: Long, val got: String?) : DriveError("Server resumed at the wrong offset ($got, wanted $requested)")
+    /** A 206 must start at the requested offset and be consistent with its length and total. */
+    class RangeMismatch(val requested: Long, val got: String?) : DriveError("Invalid download range ($got, requested from $requested)")
 }
 
 /**

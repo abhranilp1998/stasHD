@@ -154,6 +154,35 @@ class SelectionExpanderTest {
         assertEquals(SkipReason.CANNOT_DOWNLOAD, r.skipped.single().reason)
     }
 
+    @Test fun shortcutDownloadabilityComesFromTheTarget() = runTest {
+        drive.metadata["ok"] = file("ok")
+        drive.metadata["blocked"] = file("blocked").copy(canDownload = false)
+        val result = expander.expand(listOf(
+            PickedItem(shortcut("s1", "Alias", "ok", "audio/flac").copy(canDownload = false), emptyList()),
+            PickedItem(shortcut("s2", "Other", "blocked", "audio/flac"), emptyList()),
+        ), keepStructure = true)
+        assertEquals("ok", result.files.single().fileId)
+        assertEquals("blocked", result.skipped.single().fileId)
+        assertEquals(SkipReason.CANNOT_DOWNLOAD, result.skipped.single().reason)
+    }
+
+    @Test fun repeatedBlockedItemsAndNativeDocsProduceOneOutcomePerTarget() = runTest {
+        val doc = file("doc").copy(mimeType = "application/vnd.google-apps.document")
+        val locked = file("locked").copy(canDownload = false)
+        val alias = shortcut("alias", "Doc link", doc.id, doc.mimeType)
+        drive.pages["A"] = listOf(listOf(doc, locked, alias, file("allowed")))
+        val result = expander.expand(listOf(
+            PickedItem(folder("A"), emptyList()),
+            PickedItem(doc, listOf("A")),
+            PickedItem(locked, listOf("A")),
+            PickedItem(file("allowed").copy(canDownload = false), listOf("A")),
+        ), keepStructure = true)
+        assertEquals(listOf("allowed"), result.files.map { it.fileId })
+        assertEquals(listOf("doc", "locked"), result.skipped.map { it.fileId })
+        assertEquals(listOf(SkipReason.GOOGLE_DOC, SkipReason.CANNOT_DOWNLOAD), result.skipped.map { it.reason })
+        assertEquals(4, result.duplicatesRemoved)
+    }
+
     @Test fun incompleteListingAbortsExpansion() = runTest {
         drive.incompletePages["C1"] = setOf(0)
         try { expander.expand(listOf(PickedItem(folder("A", "Album"), emptyList())), keepStructure = true); fail() } catch (_: ExpansionIncomplete) {}

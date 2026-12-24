@@ -144,6 +144,8 @@ class BatchRunner(
 
     private suspend fun downloadAll(batch: DownloadBatchEntity, onProgress: suspend (BatchProgress) -> Unit): RunResult {
         val dest = destinations.open(batch.destTreeUri)
+        val reserved = dao.pendingCleanup().filter { it.treeUri == batch.destTreeUri }
+            .groupBy({ it.dirSegments }, { it.tempName }).mapValues { it.value.toSet() }
         val all = dao.tasks(batch.id)
         val counted = all.filter { it.state != TaskState.SKIPPED }
         var totalBytes = counted.sumOf { it.size ?: 0L }
@@ -168,11 +170,13 @@ class BatchRunner(
                     task = dao.task(task.id) ?: task
                 }) { b -> report(task.finalName ?: task.plannedName, b) }
                 try {
-                    val outcome = downloader.download(task.toJob(batch.skipExisting), dest, listener)
+                    val job = task.toJob(batch.skipExisting).copy(reservedNames = reserved[task.dirSegments].orEmpty())
+                    val outcome = downloader.download(job, dest, listener)
                     networkStreak = 0
                     when (outcome) {
                         is FileOutcome.Done -> {
                             dao.markDone(task.id, outcome.finalName, outcome.uri, outcome.bytes, clock())
+                            totalBytes += outcome.bytes - (task.size ?: 0L)
                             doneBytes += outcome.bytes; filesDone++
                         }
                         is FileOutcome.SkippedExisting -> {
@@ -241,7 +245,9 @@ class BatchRunner(
         // durable count is still the best known value. Cancellation must not replace it with zero.
         @Volatile var last: Long? = null
         private var persistedAt = 0L
-        override suspend fun namesClaimed(finalName: String, tempName: String) = dao.claimNames(taskId, finalName, tempName)
+        override suspend fun namesClaimed(finalName: String, tempName: String) {
+            if (dao.claimNames(taskId, finalName, tempName) == 0) throw CancellationException("Task cancelled")
+        }
         override suspend fun remoteChanged(now: RemoteFingerprint) {
             dao.remoteChanged(taskId, now.size, now.md5, now.modifiedTime)
             onChanged(now)
